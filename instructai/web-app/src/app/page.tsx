@@ -78,7 +78,6 @@ export default function LoginPage() {
                 first_name: firstName,
                 last_name: lastName,
                 phone,
-                role: 'technician'
               }
             ])
             
