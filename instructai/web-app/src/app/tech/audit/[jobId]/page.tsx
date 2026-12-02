@@ -354,15 +354,49 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
     setIsEnding(true);
     try {
       const supabase = createClient();
-      await supabase
+      const {
+        data: { user },
+        error: userError,
+      } = await supabase.auth.getUser();
+
+      if (userError || !user) {
+        console.error('Error completing audit:', userError?.message ?? 'No user');
+        alert('Something went wrong. Please try again.');
+        setIsEnding(false);
+        return;
+      }
+
+      const { data, error } = await supabase
         .from('jobs')
         .update({ status: 'Completed' })
-        .eq('id', jobId);
+        .eq('id', jobId)
+        .eq('assigned_tech_id', user.id)
+        .select();
+
+      if (error) {
+        console.error('Error completing audit:', error.message);
+        alert('Something went wrong. Please try again.');
+        setIsEnding(false);
+        return;
+      }
+
+      if (!data?.length) {
+        console.error('Error completing audit: no rows updated');
+        alert('Something went wrong. Please try again.');
+        setIsEnding(false);
+        return;
+      }
+
+      router.refresh();
+      router.push('/tech/queue');
     } catch (e) {
-      console.error('Error completing audit:', e);
+      console.error(
+        'Error completing audit:',
+        e instanceof Error ? e.message : e
+      );
+      alert('Something went wrong. Please try again.');
+      setIsEnding(false);
     }
-    router.refresh();
-    router.push('/tech/queue');
   };
 
   return (
