@@ -104,6 +104,16 @@ Briefly introduce yourself as ARIA in one sentence, confirm what equipment you c
 Keep it under 35 words.
 """
 
+ALLOWED_COMMANDS = {
+    "resume": (
+        "I have returned. Briefly summarize what we just did and tell me the exact next step."
+    ),
+    "verify": (
+        "I have pressed the Verify Frame button. Please analyze the exact live video frame "
+        "you just received, acknowledge what you see, and tell me the next step."
+    ),
+}
+
 # Initialize Gemini Client
 api_key = os.getenv("GEMINI_API_KEY")
 client = None
@@ -300,16 +310,20 @@ async def websocket_endpoint(
                                         if isinstance(json_msg, dict):
                                             msg_type = json_msg.get("type")
                                             
-                                            if msg_type == "text":
-                                                text_content = json_msg.get("text", "")
-                                                if (
-                                                    text_content
-                                                    and len(text_content) <= MAX_TEXT_MESSAGE_CHARS
-                                                ):
-                                                    print(f"Backend: Received text command: {text_content}")
-                                                    # Modern SDK text sending
-                                                    await session.send_realtime_input(text=text_content)
-                                                    
+                                            if msg_type == "command":
+                                                command_name = json_msg.get("name")
+                                                if isinstance(command_name, str):
+                                                    prompt = ALLOWED_COMMANDS.get(
+                                                        command_name
+                                                    )
+                                                    if prompt:
+                                                        print(
+                                                            f"Backend: Received command: {command_name}"
+                                                        )
+                                                        await session.send_realtime_input(
+                                                            text=prompt
+                                                        )
+
                                             elif msg_type == "audio":
                                                 audio_b64 = json_msg.get("data")
                                                 if (

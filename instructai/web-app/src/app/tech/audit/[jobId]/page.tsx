@@ -285,10 +285,7 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
     if (isPaused) {
       setIsPaused(false);
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ 
-          type: "text", 
-          text: "I have returned. Briefly summarize what we just did and tell me the exact next step." 
-        }));
+        wsRef.current.send(JSON.stringify({ type: "command", name: "resume" }));
       }
     } else {
       setIsPaused(true);
@@ -327,10 +324,7 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
       captureAndSendFrame();
       
       // Inject the explicit command
-      wsRef.current.send(JSON.stringify({ 
-        type: "text", 
-        text: "I have pressed the Verify Frame button. Please analyze the exact live video frame you just received, acknowledge what you see, and tell me the next step." 
-      }));
+      wsRef.current.send(JSON.stringify({ type: "command", name: "verify" }));
       
       // Reset status back to online after a short delay
       setTimeout(() => setStatus("AI Online"), 1500);
