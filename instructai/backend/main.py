@@ -19,6 +19,15 @@ load_dotenv()
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
 
+_allowed_origins_raw = os.getenv("ALLOWED_ORIGINS", "")
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in _allowed_origins_raw.split(",")
+    if origin.strip()
+]
+
+GEMINI_LIVE_MODEL = "gemini-3.8-live"
+
 _open_sockets_by_user: dict[str, int] = {}
 
 app = FastAPI(title="InstructAI Backend")
@@ -26,9 +35,9 @@ app = FastAPI(title="InstructAI Backend")
 # Configure CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET"],
     allow_headers=["*"],
 )
 
@@ -150,10 +159,7 @@ async def user_owns_job(token: str, job_id: str, user_id: str) -> bool:
 
 @app.get("/")
 def read_root():
-    return {
-        "status": "InstructAI Backend is running", 
-        "genai_client_initialized": client is not None
-    }
+    return {"status": "ok"}
 
 @app.websocket("/ws")
 async def websocket_endpoint(
@@ -164,6 +170,11 @@ async def websocket_endpoint(
     job_type: str = Query("Setup"),
 ):
     if not token or not job_id:
+        await websocket.close(code=1008)
+        return
+
+    origin = websocket.headers.get("origin")
+    if origin is not None and origin not in ALLOWED_ORIGINS:
         await websocket.close(code=1008)
         return
 
@@ -220,7 +231,7 @@ async def websocket_endpoint(
                 )
         
                 print("Backend: Dialing Gemini...")
-                async with client.aio.live.connect(model="gemini-3.1-flash-live-preview", config=config) as session:
+                async with client.aio.live.connect(model=GEMINI_LIVE_MODEL, config=config) as session:
                     print("Backend: Connected to Gemini Live! Waiting for first image frame...")
                     
                     first_frame_received = False
