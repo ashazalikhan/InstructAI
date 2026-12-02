@@ -38,7 +38,11 @@ export default function LoginPage() {
           password
         })
         
-        if (authError) throw authError
+        if (authError) {
+          console.error(authError.message)
+          setErrorMsg('Incorrect email or password.')
+          return
+        }
         
         if (authData.user) {
           const { data: profile, error: profileError } = await supabase
@@ -48,7 +52,9 @@ export default function LoginPage() {
             .single()
             
           if (profileError && profileError.code !== 'PGRST116') {
-            throw profileError
+            console.error(profileError.message)
+            setErrorMsg('Something went wrong. Please try again.')
+            return
           }
           
           if (profile?.role === 'admin') {
@@ -66,7 +72,11 @@ export default function LoginPage() {
           phone
         })
         
-        if (signUpError) throw signUpError
+        if (signUpError) {
+          console.error(signUpError.message)
+          setErrorMsg('Something went wrong. Please try again.')
+          return
+        }
         
         if (data.user) {
           const { error: insertError } = await supabase
@@ -81,14 +91,18 @@ export default function LoginPage() {
               }
             ])
             
-          if (insertError) throw insertError
+          if (insertError) {
+            console.error(insertError.message)
+            setErrorMsg('Something went wrong. Please try again.')
+            return
+          }
         }
 
         router.push('/tech/queue')
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'An error occurred during authentication'
-      setErrorMsg(message)
+      console.error(error instanceof Error ? error.message : 'Authentication error')
+      setErrorMsg('Something went wrong. Please try again.')
     } finally {
       setLoading(false)
     }
