@@ -195,7 +195,9 @@ async def websocket_endpoint(
             await websocket.close()
             return
     
-        # THE INFINITE LOOP: Keeps the server alive even if Gemini drops
+        GEMINI_RETRY_DELAYS = (1, 2, 4)
+        consecutive_gemini_failures = 0
+
         while True:
             try:
                 # We configure the AI with the Network Engineer Persona and Voice.
@@ -385,13 +387,32 @@ async def websocket_endpoint(
                     
                     for task in pending:
                         task.cancel()
+
+                consecutive_gemini_failures = 0
     
             except WebSocketDisconnect:
                 print("Backend: iPhone disconnected. Ending session.")
                 break
             except Exception as e:
-                print(f"Backend: Gemini Session error or timeout: {e}. Reconnecting in 1 second...")
-                await asyncio.sleep(1)
+                consecutive_gemini_failures += 1
+                print(
+                    f"Backend: Gemini session error (attempt {consecutive_gemini_failures}): {e}"
+                )
+                if consecutive_gemini_failures >= 3:
+                    await websocket.send_text(
+                        json.dumps(
+                            {
+                                "type": "error",
+                                "text": "Session unavailable. Please try again.",
+                            }
+                        )
+                    )
+                    await websocket.close()
+                    break
+                delay = GEMINI_RETRY_DELAYS[
+                    min(consecutive_gemini_failures - 1, len(GEMINI_RETRY_DELAYS) - 1)
+                ]
+                await asyncio.sleep(delay)
     finally:
         remaining = _open_sockets_by_user.get(user_id, 1) - 1
         if remaining <= 0:
