@@ -35,6 +35,7 @@ MAX_AUDIO_B64_CHARS = 100_000
 MAX_TEXT_MESSAGE_CHARS = 10_000
 WS_MESSAGE_RATE_LIMIT = 100
 WS_MESSAGE_RATE_WINDOW_S = 10.0
+MAX_AUDIO_BYTES_PER_SECOND = 64_000
 
 _open_sockets_by_user: dict[str, int] = {}
 
@@ -257,18 +258,37 @@ async def websocket_endpoint(
                     async def receive_from_phone():
                         nonlocal first_frame_received
                         message_times: list[float] = []
+                        audio_byte_samples: list[tuple[float, int]] = []
                         last_accepted_frame_time = 0.0
                         try:
                             while True:
                                 message = await websocket.receive()
 
                                 now = time.monotonic()
-                                message_times.append(now)
-                                cutoff = now - WS_MESSAGE_RATE_WINDOW_S
-                                message_times = [t for t in message_times if t > cutoff]
-                                if len(message_times) > WS_MESSAGE_RATE_LIMIT:
-                                    await websocket.close(code=1008)
-                                    return
+
+                                counts_toward_rate_limit = False
+                                if "bytes" in message and message["bytes"]:
+                                    counts_toward_rate_limit = True
+                                elif "text" in message and message["text"]:
+                                    try:
+                                        parsed = json.loads(message["text"])
+                                        if not (
+                                            isinstance(parsed, dict)
+                                            and parsed.get("type") == "audio"
+                                        ):
+                                            counts_toward_rate_limit = True
+                                    except json.JSONDecodeError:
+                                        counts_toward_rate_limit = True
+
+                                if counts_toward_rate_limit:
+                                    message_times.append(now)
+                                    cutoff = now - WS_MESSAGE_RATE_WINDOW_S
+                                    message_times = [
+                                        t for t in message_times if t > cutoff
+                                    ]
+                                    if len(message_times) > WS_MESSAGE_RATE_LIMIT:
+                                        await websocket.close(code=1008)
+                                        return
                                 
                                 if "bytes" in message and message["bytes"]:
                                     raw_bytes = message["bytes"]
@@ -329,6 +349,27 @@ async def websocket_endpoint(
                                                 if (
                                                     not isinstance(audio_b64, str)
                                                     or len(audio_b64) > MAX_AUDIO_B64_CHARS
+                                                ):
+                                                    continue
+                                                est_pcm_bytes = (
+                                                    len(audio_b64) * 3
+                                                ) // 4
+                                                audio_byte_samples.append(
+                                                    (now, est_pcm_bytes)
+                                                )
+                                                audio_cutoff = now - 1.0
+                                                audio_byte_samples = [
+                                                    sample
+                                                    for sample in audio_byte_samples
+                                                    if sample[0] > audio_cutoff
+                                                ]
+                                                audio_bytes_in_window = sum(
+                                                    nbytes
+                                                    for _, nbytes in audio_byte_samples
+                                                )
+                                                if (
+                                                    audio_bytes_in_window
+                                                    > MAX_AUDIO_BYTES_PER_SECOND
                                                 ):
                                                     continue
                                                 raw_payload = {
