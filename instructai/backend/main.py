@@ -391,6 +391,7 @@ async def websocket_endpoint(
                         # --- CRASH PROTECTION ---
                         except WebSocketDisconnect:
                             print("Backend: iPhone connection closed normally.")
+                            raise
                         except Exception as e:
                             print(f"Backend: Error receiving from phone: {e}")
     
@@ -491,7 +492,16 @@ async def websocket_endpoint(
                     for task in pending:
                         task.cancel()
 
-                consecutive_gemini_failures = 0
+                    phone_disconnected = (
+                        task_a in done
+                        and not task_a.cancelled()
+                        and isinstance(task_a.exception(), WebSocketDisconnect)
+                    )
+                    if phone_disconnected:
+                        print("Backend: iPhone disconnected. Ending session.")
+                        break
+
+                    consecutive_gemini_failures = 0
     
             except WebSocketDisconnect:
                 print("Backend: iPhone disconnected. Ending session.")
