@@ -1,6 +1,23 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
+type AppRole = 'admin' | 'technician'
+
+function isAppRole(role: unknown): role is AppRole {
+  return role === 'admin' || role === 'technician'
+}
+
+function redirectToLoginWithSessionCookies(
+  request: NextRequest,
+  supabaseResponse: NextResponse
+) {
+  const redirectResponse = NextResponse.redirect(new URL('/', request.url))
+  supabaseResponse.cookies.getAll().forEach(({ name, value }) => {
+    redirectResponse.cookies.set(name, value)
+  })
+  return redirectResponse
+}
+
 export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({
     request,
@@ -31,7 +48,7 @@ export async function updateSession(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
 
-  const pathname = request.nextUrl.pathname;
+  const pathname = request.nextUrl.pathname
 
   // Protect admin and tech routes
   const isAdminRoute = pathname.startsWith('/admin')
@@ -39,20 +56,22 @@ export async function updateSession(request: NextRequest) {
 
   if (isAdminRoute || isTechRoute) {
     if (!user) {
-      // Redirect unauthenticated users to the login page
       return NextResponse.redirect(new URL('/', request.url))
     }
 
-    // Fetch user role from profiles table
-    const { data: profile } = await supabase
+    const { data: profile, error: profileError } = await supabase
       .from('profiles')
       .select('role')
       .eq('id', user.id)
       .single()
 
-    const role = profile?.role || 'technician'
+    if (profileError || !profile || !isAppRole(profile.role)) {
+      await supabase.auth.signOut()
+      return redirectToLoginWithSessionCookies(request, supabaseResponse)
+    }
 
-    // Route guards based on role
+    const role = profile.role
+
     if (isAdminRoute && role !== 'admin') {
       return NextResponse.redirect(new URL('/tech/queue', request.url))
     }
@@ -61,20 +80,22 @@ export async function updateSession(request: NextRequest) {
       return NextResponse.redirect(new URL('/admin/dashboard', request.url))
     }
   } else if (pathname === '/' && user) {
-    // Redirect authenticated users away from the login page based on their role
-    const { data: profile } = await supabase
+    const { data: profile, error: profileError } = await supabase
       .from('profiles')
       .select('role')
       .eq('id', user.id)
       .single()
 
-    const role = profile?.role || 'technician'
-
-    if (role === 'admin') {
-      return NextResponse.redirect(new URL('/admin/dashboard', request.url))
-    } else {
-      return NextResponse.redirect(new URL('/tech/queue', request.url))
+    if (profileError || !profile || !isAppRole(profile.role)) {
+      await supabase.auth.signOut()
+      return supabaseResponse
     }
+
+    if (profile.role === 'admin') {
+      return NextResponse.redirect(new URL('/admin/dashboard', request.url))
+    }
+
+    return NextResponse.redirect(new URL('/tech/queue', request.url))
   }
 
   return supabaseResponse
