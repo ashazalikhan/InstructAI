@@ -4,6 +4,7 @@ import os
 import json
 import base64
 import asyncio
+import time
 from uuid import UUID
 
 import httpx
@@ -27,6 +28,13 @@ ALLOWED_ORIGINS = [
 ]
 
 GEMINI_LIVE_MODEL = "gemini-3.8-live"
+
+MAX_VIDEO_FRAME_BYTES = 300 * 1024
+MIN_VIDEO_FRAME_INTERVAL_S = 2.0
+MAX_AUDIO_B64_CHARS = 100_000
+MAX_TEXT_MESSAGE_CHARS = 10_000
+WS_MESSAGE_RATE_LIMIT = 100
+WS_MESSAGE_RATE_WINDOW_S = 10.0
 
 _open_sockets_by_user: dict[str, int] = {}
 
@@ -238,12 +246,30 @@ async def websocket_endpoint(
                     
                     async def receive_from_phone():
                         nonlocal first_frame_received
+                        message_times: list[float] = []
+                        last_accepted_frame_time = 0.0
                         try:
                             while True:
                                 message = await websocket.receive()
+
+                                now = time.monotonic()
+                                message_times.append(now)
+                                cutoff = now - WS_MESSAGE_RATE_WINDOW_S
+                                message_times = [t for t in message_times if t > cutoff]
+                                if len(message_times) > WS_MESSAGE_RATE_LIMIT:
+                                    await websocket.close(code=1008)
+                                    return
                                 
                                 if "bytes" in message and message["bytes"]:
                                     raw_bytes = message["bytes"]
+                                    if len(raw_bytes) > MAX_VIDEO_FRAME_BYTES:
+                                        continue
+                                    if (
+                                        first_frame_received
+                                        and now - last_accepted_frame_time
+                                        < MIN_VIDEO_FRAME_INTERVAL_S
+                                    ):
+                                        continue
                                     
                                     if not first_frame_received:
                                         print("Backend: First frame received! Sending wake-up prompt + image...")
@@ -263,9 +289,12 @@ async def websocket_endpoint(
                                         await session.send_realtime_input(
                                             video=types.Blob(data=raw_bytes, mime_type="image/jpeg")
                                         )
+                                    last_accepted_frame_time = now
                                         
                                 elif "text" in message and message["text"]:
                                     data = message["text"]
+                                    if len(data) > MAX_TEXT_MESSAGE_CHARS:
+                                        continue
                                     try:
                                         json_msg = json.loads(data)
                                         if isinstance(json_msg, dict):
@@ -273,13 +302,21 @@ async def websocket_endpoint(
                                             
                                             if msg_type == "text":
                                                 text_content = json_msg.get("text", "")
-                                                if text_content:
+                                                if (
+                                                    text_content
+                                                    and len(text_content) <= MAX_TEXT_MESSAGE_CHARS
+                                                ):
                                                     print(f"Backend: Received text command: {text_content}")
                                                     # Modern SDK text sending
                                                     await session.send_realtime_input(text=text_content)
                                                     
                                             elif msg_type == "audio":
-                                                audio_b64 = json_msg["data"]
+                                                audio_b64 = json_msg.get("data")
+                                                if (
+                                                    not isinstance(audio_b64, str)
+                                                    or len(audio_b64) > MAX_AUDIO_B64_CHARS
+                                                ):
+                                                    continue
                                                 raw_payload = {
                                                     "realtime_input": {
                                                         "audio": {
