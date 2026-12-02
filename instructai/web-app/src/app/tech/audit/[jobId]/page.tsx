@@ -81,6 +81,21 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
         setJobType(jobData.job_type);
       }
 
+      const wsBase = process.env.NEXT_PUBLIC_BACKEND_WS_URL;
+      if (!wsBase) {
+        setStatus("Error");
+        alert("Something went wrong. Please try again.");
+        console.error("NEXT_PUBLIC_BACKEND_WS_URL is not configured");
+        return;
+      }
+
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (!accessToken) {
+        router.push('/');
+        return;
+      }
+
       // 1. Check if Apple is hiding the Camera API entirely (Usually an HTTP vs HTTPS issue)
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         alert("🚨 SECURITY BLOCK: Safari hid the camera API. Check that your URL starts with 'https://'");
@@ -105,14 +120,14 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
 
       setIsCameraStarted(true);
 
-      // Setup WebSocket. The backend URL comes from NEXT_PUBLIC_BACKEND_WS_URL so it
-      // can be configured per environment (Vercel/local/tunnel) without code changes.
-      let wsUrl = process.env.NEXT_PUBLIC_BACKEND_WS_URL || "wss://pretense-citable-uncut.ngrok-free.dev/ws";
-      if (jobData?.job_type) {
-        wsUrl += `?job_type=${encodeURIComponent(jobData.job_type)}`;
-      }
-
-      const ws = new WebSocket(wsUrl);
+      const resolvedJobType = jobData?.job_type ?? jobType;
+      const wsQuery = new URLSearchParams({
+        token: accessToken,
+        job_id: jobId,
+        job_type: resolvedJobType,
+      });
+      const wsSeparator = wsBase.includes("?") ? "&" : "?";
+      const ws = new WebSocket(`${wsBase}${wsSeparator}${wsQuery.toString()}`);
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -200,9 +215,13 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
       };
 
       ws.onerror = () => setStatus("Error");
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         setStatus("Disconnected");
         if (intervalIdRef.current) clearInterval(intervalIdRef.current);
+        if (event.code === 1008) {
+          alert("Session expired. Please sign in again.");
+          router.push("/");
+        }
       };
 
     } catch (err) {
