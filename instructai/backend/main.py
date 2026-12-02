@@ -4,7 +4,11 @@ import os
 import json
 import base64
 import asyncio
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+import time
+from uuid import UUID
+
+import httpx
+from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from google import genai
@@ -13,14 +17,36 @@ from google.genai import types
 # Load environment variables
 load_dotenv()
 
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
+SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
+
+_allowed_origins_raw = os.getenv("ALLOWED_ORIGINS", "")
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in _allowed_origins_raw.split(",")
+    if origin.strip()
+]
+
+GEMINI_LIVE_MODEL = "gemini-3.8-live"
+
+MAX_VIDEO_FRAME_BYTES = 300 * 1024
+MIN_VIDEO_FRAME_INTERVAL_S = 2.0
+MAX_AUDIO_B64_CHARS = 100_000
+MAX_TEXT_MESSAGE_CHARS = 10_000
+WS_MESSAGE_RATE_LIMIT = 100
+WS_MESSAGE_RATE_WINDOW_S = 10.0
+MAX_AUDIO_BYTES_PER_SECOND = 64_000
+
+_open_sockets_by_user: dict[str, int] = {}
+
 app = FastAPI(title="InstructAI Backend")
 
 # Configure CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET"],
     allow_headers=["*"],
 )
 
@@ -79,228 +105,430 @@ Briefly introduce yourself as ARIA in one sentence, confirm what equipment you c
 Keep it under 35 words.
 """
 
+ALLOWED_COMMANDS = {
+    "resume": (
+        "I have returned. Briefly summarize what we just did and tell me the exact next step."
+    ),
+    "verify": (
+        "I have pressed the Verify Frame button. Please analyze the exact live video frame "
+        "you just received, acknowledge what you see, and tell me the next step."
+    ),
+}
+
 # Initialize Gemini Client
 api_key = os.getenv("GEMINI_API_KEY")
 client = None
 if api_key and api_key != "your_gemini_api_key_here":
     client = genai.Client(api_key=api_key)
 
+
+def _is_valid_uuid(value: str) -> bool:
+    try:
+        UUID(value)
+        return True
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
+async def verify_user(token: str) -> str | None:
+    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as http:
+            response = await http.get(
+                f"{SUPABASE_URL}/auth/v1/user",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "apikey": SUPABASE_ANON_KEY,
+                },
+            )
+        if response.status_code != 200:
+            return None
+        user = response.json()
+        user_id = user.get("id")
+        return user_id if user_id else None
+    except httpx.HTTPError:
+        return None
+
+
+async def user_owns_job(token: str, job_id: str, user_id: str) -> bool:
+    if not _is_valid_uuid(job_id):
+        return False
+    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as http:
+            response = await http.get(
+                f"{SUPABASE_URL}/rest/v1/jobs",
+                params={"id": f"eq.{job_id}", "select": "id,assigned_tech_id"},
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "apikey": SUPABASE_ANON_KEY,
+                },
+            )
+        if response.status_code != 200:
+            return False
+        rows = response.json()
+        if not isinstance(rows, list) or len(rows) != 1:
+            return False
+        return rows[0].get("assigned_tech_id") == user_id
+    except httpx.HTTPError:
+        return False
+
+
 @app.get("/")
 def read_root():
-    return {
-        "status": "InstructAI Backend is running", 
-        "genai_client_initialized": client is not None
-    }
+    return {"status": "ok"}
 
 @app.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket, client_id: str = None, job_type: str = "Setup"):
-    await websocket.accept()
-    print(f"Backend: iPhone connected. Job Type: {job_type}")
-    
-    active_prompt = SETUP_PROMPT if job_type == "Setup" else DIAGNOSTIC_PROMPT
-    
-    if not client:
-        await websocket.send_text(json.dumps({
-            "type": "error", 
-            "text": "Gemini client not initialized. Check API key."
-        }))
-        await websocket.close()
+async def websocket_endpoint(
+    websocket: WebSocket,
+    token: str | None = Query(None),
+    job_id: str | None = Query(None),
+    client_id: str | None = Query(None),
+    job_type: str = Query("Setup"),
+):
+    if not token or not job_id:
+        await websocket.close(code=1008)
         return
 
-    # THE INFINITE LOOP: Keeps the server alive even if Gemini drops
-    while True:
-        try:
-            # We configure the AI with the Network Engineer Persona and Voice.
-            # Transcription is enabled for BOTH sides so the frontend can render
-            # a live conversation transcript alongside the audio.
-            config = types.LiveConnectConfig(
-                response_modalities=["AUDIO"],
-                speech_config=types.SpeechConfig(
-                    voice_config=types.VoiceConfig(
-                        prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                            voice_name="Puck"
-                        )
-                    )
-                ),
-                output_audio_transcription=types.AudioTranscriptionConfig(),
-                input_audio_transcription=types.AudioTranscriptionConfig(),
-                system_instruction=types.Content(
-                    parts=[types.Part.from_text(text=active_prompt)]
-                )
-            )
+    origin = websocket.headers.get("origin")
+    if origin is not None and origin not in ALLOWED_ORIGINS:
+        await websocket.close(code=1008)
+        return
+
+    user_id = await verify_user(token)
+    if not user_id:
+        await websocket.close(code=1008)
+        return
+
+    if not await user_owns_job(token, job_id, user_id):
+        await websocket.close(code=1008)
+        return
+
+    if _open_sockets_by_user.get(user_id, 0) >= 2:
+        await websocket.close(code=1008)
+        return
+
+    _open_sockets_by_user[user_id] = _open_sockets_by_user.get(user_id, 0) + 1
+    try:
+        await websocket.accept()
+        print(f"Backend: iPhone connected. Job Type: {job_type}")
     
-            print("Backend: Dialing Gemini...")
-            async with client.aio.live.connect(model="gemini-3.1-flash-live-preview", config=config) as session:
-                print("Backend: Connected to Gemini Live! Waiting for first image frame...")
-                
-                first_frame_received = False
-                
-                async def receive_from_phone():
-                    nonlocal first_frame_received
-                    try:
-                        while True:
-                            message = await websocket.receive()
-                            
-                            if "bytes" in message and message["bytes"]:
-                                raw_bytes = message["bytes"]
+        active_prompt = SETUP_PROMPT if job_type == "Setup" else DIAGNOSTIC_PROMPT
+        
+        if not client:
+            await websocket.send_text(json.dumps({
+                "type": "error", 
+                "text": "Gemini client not initialized. Check API key."
+            }))
+            await websocket.close()
+            return
+    
+        GEMINI_RETRY_DELAYS = (1, 2, 4)
+        consecutive_gemini_failures = 0
+
+        while True:
+            try:
+                # We configure the AI with the Network Engineer Persona and Voice.
+                # Transcription is enabled for BOTH sides so the frontend can render
+                # a live conversation transcript alongside the audio.
+                config = types.LiveConnectConfig(
+                    response_modalities=["AUDIO"],
+                    speech_config=types.SpeechConfig(
+                        voice_config=types.VoiceConfig(
+                            prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                                voice_name="Puck"
+                            )
+                        )
+                    ),
+                    output_audio_transcription=types.AudioTranscriptionConfig(),
+                    input_audio_transcription=types.AudioTranscriptionConfig(),
+                    system_instruction=types.Content(
+                        parts=[types.Part.from_text(text=active_prompt)]
+                    )
+                )
+        
+                print("Backend: Dialing Gemini...")
+                async with client.aio.live.connect(model=GEMINI_LIVE_MODEL, config=config) as session:
+                    print("Backend: Connected to Gemini Live! Waiting for first image frame...")
+                    
+                    first_frame_received = False
+                    
+                    async def receive_from_phone():
+                        nonlocal first_frame_received
+                        message_times: list[float] = []
+                        audio_byte_samples: list[tuple[float, int]] = []
+                        last_accepted_frame_time = 0.0
+                        try:
+                            while True:
+                                message = await websocket.receive()
+
+                                now = time.monotonic()
+
+                                counts_toward_rate_limit = False
+                                if "bytes" in message and message["bytes"]:
+                                    counts_toward_rate_limit = True
+                                elif "text" in message and message["text"]:
+                                    try:
+                                        parsed = json.loads(message["text"])
+                                        if not (
+                                            isinstance(parsed, dict)
+                                            and parsed.get("type") == "audio"
+                                        ):
+                                            counts_toward_rate_limit = True
+                                    except json.JSONDecodeError:
+                                        counts_toward_rate_limit = True
+
+                                if counts_toward_rate_limit:
+                                    message_times.append(now)
+                                    cutoff = now - WS_MESSAGE_RATE_WINDOW_S
+                                    message_times = [
+                                        t for t in message_times if t > cutoff
+                                    ]
+                                    if len(message_times) > WS_MESSAGE_RATE_LIMIT:
+                                        await websocket.close(code=1008)
+                                        return
                                 
-                                if not first_frame_received:
-                                    print("Backend: First frame received! Sending wake-up prompt + image...")
+                                if "bytes" in message and message["bytes"]:
+                                    raw_bytes = message["bytes"]
+                                    if len(raw_bytes) > MAX_VIDEO_FRAME_BYTES:
+                                        continue
+                                    if (
+                                        first_frame_received
+                                        and now - last_accepted_frame_time
+                                        < MIN_VIDEO_FRAME_INTERVAL_S
+                                    ):
+                                        continue
                                     
-                                    # Send the video frame FIRST so ARIA has something to look at
-                                    # when it processes the wake-up instruction (No "Part" wrapping).
-                                    await session.send_realtime_input(
-                                        video=types.Blob(data=raw_bytes, mime_type="image/jpeg")
-                                    )
-                                    
-                                    # Then trigger ARIA to introduce itself and lead the first step
-                                    await session.send_realtime_input(text=WAKE_UP_PROMPT)
-                                    
-                                    first_frame_received = True
-                                else:
-                                    # Continuous frames sent natively
-                                    await session.send_realtime_input(
-                                        video=types.Blob(data=raw_bytes, mime_type="image/jpeg")
-                                    )
-                                    
-                            elif "text" in message and message["text"]:
-                                data = message["text"]
-                                try:
-                                    json_msg = json.loads(data)
-                                    if isinstance(json_msg, dict):
-                                        msg_type = json_msg.get("type")
+                                    if not first_frame_received:
+                                        print("Backend: First frame received! Sending wake-up prompt + image...")
                                         
-                                        if msg_type == "text":
-                                            text_content = json_msg.get("text", "")
-                                            if text_content:
-                                                print(f"Backend: Received text command: {text_content}")
-                                                # Modern SDK text sending
-                                                await session.send_realtime_input(text=text_content)
-                                                
-                                        elif msg_type == "audio":
-                                            audio_b64 = json_msg["data"]
-                                            raw_payload = {
-                                                "realtime_input": {
-                                                    "audio": {
-                                                        "mime_type": "audio/pcm;rate=16000",
-                                                        "data": audio_b64
+                                        # Send the video frame FIRST so ARIA has something to look at
+                                        # when it processes the wake-up instruction (No "Part" wrapping).
+                                        await session.send_realtime_input(
+                                            video=types.Blob(data=raw_bytes, mime_type="image/jpeg")
+                                        )
+                                        
+                                        # Then trigger ARIA to introduce itself and lead the first step
+                                        await session.send_realtime_input(text=WAKE_UP_PROMPT)
+                                        
+                                        first_frame_received = True
+                                    else:
+                                        # Continuous frames sent natively
+                                        await session.send_realtime_input(
+                                            video=types.Blob(data=raw_bytes, mime_type="image/jpeg")
+                                        )
+                                    last_accepted_frame_time = now
+                                        
+                                elif "text" in message and message["text"]:
+                                    data = message["text"]
+                                    if len(data) > MAX_TEXT_MESSAGE_CHARS:
+                                        continue
+                                    try:
+                                        json_msg = json.loads(data)
+                                        if isinstance(json_msg, dict):
+                                            msg_type = json_msg.get("type")
+                                            
+                                            if msg_type == "command":
+                                                command_name = json_msg.get("name")
+                                                if isinstance(command_name, str):
+                                                    prompt = ALLOWED_COMMANDS.get(
+                                                        command_name
+                                                    )
+                                                    if prompt:
+                                                        print(
+                                                            f"Backend: Received command: {command_name}"
+                                                        )
+                                                        await session.send_realtime_input(
+                                                            text=prompt
+                                                        )
+
+                                            elif msg_type == "audio":
+                                                audio_b64 = json_msg.get("data")
+                                                if (
+                                                    not isinstance(audio_b64, str)
+                                                    or len(audio_b64) > MAX_AUDIO_B64_CHARS
+                                                ):
+                                                    continue
+                                                est_pcm_bytes = (
+                                                    len(audio_b64) * 3
+                                                ) // 4
+                                                audio_byte_samples.append(
+                                                    (now, est_pcm_bytes)
+                                                )
+                                                audio_cutoff = now - 1.0
+                                                audio_byte_samples = [
+                                                    sample
+                                                    for sample in audio_byte_samples
+                                                    if sample[0] > audio_cutoff
+                                                ]
+                                                audio_bytes_in_window = sum(
+                                                    nbytes
+                                                    for _, nbytes in audio_byte_samples
+                                                )
+                                                if (
+                                                    audio_bytes_in_window
+                                                    > MAX_AUDIO_BYTES_PER_SECOND
+                                                ):
+                                                    continue
+                                                raw_payload = {
+                                                    "realtime_input": {
+                                                        "audio": {
+                                                            "mime_type": "audio/pcm;rate=16000",
+                                                            "data": audio_b64
+                                                        }
                                                     }
                                                 }
-                                            }
-                                            json_payload = json.dumps(raw_payload)
-                                            if hasattr(session, '_ws'):
-                                                await session._ws.send(json_payload)
-                                            elif hasattr(session, '_websocket'):
-                                                await session._websocket.send(json_payload)
-                                except json.JSONDecodeError:
-                                    print("Error: Received invalid JSON.")
-                    
-                    # --- CRASH PROTECTION ---
-                    except WebSocketDisconnect:
-                        print("Backend: iPhone connection closed normally.")
-                    except Exception as e:
-                        print(f"Backend: Error receiving from phone: {e}")
-
-                async def receive_from_google():
-                    pcm_buffer = bytearray() 
-                    aria_transcript = ""   # ARIA's spoken words (output transcription)
-                    tech_transcript = ""   # Technician's spoken words (input transcription)
-                    
-                    async for response in session.receive():
-                        server_content = response.server_content
-                        if server_content is not None:
-
-                            if getattr(server_content, 'interrupted', False):
-                                print("Backend: AI was interrupted by the user! Sending kill switch...")
-                                pcm_buffer.clear()
-                                aria_transcript = ""
-                                await websocket.send_text(json.dumps({"type": "interrupt"}))
-                                continue # Skip the rest of this loop and wait for the new response
-
-                            # Accumulate live transcripts (they arrive in small fragments)
-                            input_tx = getattr(server_content, 'input_transcription', None)
-                            if input_tx is not None and getattr(input_tx, 'text', None):
-                                tech_transcript += input_tx.text
-                            output_tx = getattr(server_content, 'output_transcription', None)
-                            if output_tx is not None and getattr(output_tx, 'text', None):
-                                aria_transcript += output_tx.text
-                            
-                            # Catch audio as it comes in
-                            model_turn = server_content.model_turn
-                            if model_turn is not None:
-                                for part in model_turn.parts:
-                                    if part.inline_data and part.inline_data.data:
-                                        pcm_buffer.extend(part.inline_data.data)
-                                        
-                                        # Send chunks if it's a really long sentence (48,000 bytes)
-                                        if len(pcm_buffer) >= 48000:
-                                            wav_io = io.BytesIO()
-                                            with wave.open(wav_io, 'wb') as wav_file:
-                                                wav_file.setnchannels(1)       
-                                                wav_file.setsampwidth(2)       
-                                                wav_file.setframerate(24000)   
-                                                wav_file.writeframes(pcm_buffer)
-                                            
-                                            wav_data = wav_io.getvalue()
-                                            base64_audio = base64.b64encode(wav_data).decode("utf-8")
-                                            
-                                            await websocket.send_text(json.dumps({
-                                                "type": "audio",
-                                                "data": base64_audio
-                                            }))
-                                            pcm_buffer.clear()
-
-                            # THE FLUSH COMMAND: If AI is done talking, send whatever is left in the bucket!
-                            if server_content.turn_complete:
-                                if len(pcm_buffer) > 0:
-                                    print("Backend: AI finished sentence. Flushing remaining audio to phone...")
-                                    wav_io = io.BytesIO()
-                                    with wave.open(wav_io, 'wb') as wav_file:
-                                        wav_file.setnchannels(1)
-                                        wav_file.setsampwidth(2)
-                                        wav_file.setframerate(24000)
-                                        wav_file.writeframes(pcm_buffer)
-                                        
-                                    wav_data = wav_io.getvalue()
-                                    base64_audio = base64.b64encode(wav_data).decode("utf-8")
-                                    
-                                    await websocket.send_text(json.dumps({
-                                        "type": "audio",
-                                        "data": base64_audio
-                                    }))
+                                                json_payload = json.dumps(raw_payload)
+                                                if hasattr(session, '_ws'):
+                                                    await session._ws.send(json_payload)
+                                                elif hasattr(session, '_websocket'):
+                                                    await session._websocket.send(json_payload)
+                                    except json.JSONDecodeError:
+                                        print("Error: Received invalid JSON.")
+                        
+                        # --- CRASH PROTECTION ---
+                        except WebSocketDisconnect:
+                            print("Backend: iPhone connection closed normally.")
+                            raise
+                        except Exception as e:
+                            print(f"Backend: Error receiving from phone: {e}")
+    
+                    async def receive_from_google():
+                        pcm_buffer = bytearray() 
+                        aria_transcript = ""   # ARIA's spoken words (output transcription)
+                        tech_transcript = ""   # Technician's spoken words (input transcription)
+                        
+                        async for response in session.receive():
+                            server_content = response.server_content
+                            if server_content is not None:
+    
+                                if getattr(server_content, 'interrupted', False):
+                                    print("Backend: AI was interrupted by the user! Sending kill switch...")
                                     pcm_buffer.clear()
-
-                                # Flush the completed transcripts for this turn.
-                                # Technician first (what they said), then ARIA's reply.
-                                if tech_transcript.strip():
-                                    await websocket.send_text(json.dumps({
-                                        "type": "transcript",
-                                        "role": "tech",
-                                        "text": tech_transcript.strip()
-                                    }))
-                                    tech_transcript = ""
-                                if aria_transcript.strip():
-                                    await websocket.send_text(json.dumps({
-                                        "type": "transcript",
-                                        "role": "aria",
-                                        "text": aria_transcript.strip()
-                                    }))
                                     aria_transcript = ""
+                                    await websocket.send_text(json.dumps({"type": "interrupt"}))
+                                    continue # Skip the rest of this loop and wait for the new response
+    
+                                # Accumulate live transcripts (they arrive in small fragments)
+                                input_tx = getattr(server_content, 'input_transcription', None)
+                                if input_tx is not None and getattr(input_tx, 'text', None):
+                                    tech_transcript += input_tx.text
+                                output_tx = getattr(server_content, 'output_transcription', None)
+                                if output_tx is not None and getattr(output_tx, 'text', None):
+                                    aria_transcript += output_tx.text
+                                
+                                # Catch audio as it comes in
+                                model_turn = server_content.model_turn
+                                if model_turn is not None:
+                                    for part in model_turn.parts:
+                                        if part.inline_data and part.inline_data.data:
+                                            pcm_buffer.extend(part.inline_data.data)
+                                            
+                                            # Send chunks if it's a really long sentence (48,000 bytes)
+                                            if len(pcm_buffer) >= 48000:
+                                                wav_io = io.BytesIO()
+                                                with wave.open(wav_io, 'wb') as wav_file:
+                                                    wav_file.setnchannels(1)       
+                                                    wav_file.setsampwidth(2)       
+                                                    wav_file.setframerate(24000)   
+                                                    wav_file.writeframes(pcm_buffer)
+                                                
+                                                wav_data = wav_io.getvalue()
+                                                base64_audio = base64.b64encode(wav_data).decode("utf-8")
+                                                
+                                                await websocket.send_text(json.dumps({
+                                                    "type": "audio",
+                                                    "data": base64_audio
+                                                }))
+                                                pcm_buffer.clear()
+    
+                                # THE FLUSH COMMAND: If AI is done talking, send whatever is left in the bucket!
+                                if server_content.turn_complete:
+                                    if len(pcm_buffer) > 0:
+                                        print("Backend: AI finished sentence. Flushing remaining audio to phone...")
+                                        wav_io = io.BytesIO()
+                                        with wave.open(wav_io, 'wb') as wav_file:
+                                            wav_file.setnchannels(1)
+                                            wav_file.setsampwidth(2)
+                                            wav_file.setframerate(24000)
+                                            wav_file.writeframes(pcm_buffer)
+                                            
+                                        wav_data = wav_io.getvalue()
+                                        base64_audio = base64.b64encode(wav_data).decode("utf-8")
+                                        
+                                        await websocket.send_text(json.dumps({
+                                            "type": "audio",
+                                            "data": base64_audio
+                                        }))
+                                        pcm_buffer.clear()
+    
+                                    # Flush the completed transcripts for this turn.
+                                    # Technician first (what they said), then ARIA's reply.
+                                    if tech_transcript.strip():
+                                        await websocket.send_text(json.dumps({
+                                            "type": "transcript",
+                                            "role": "tech",
+                                            "text": tech_transcript.strip()
+                                        }))
+                                        tech_transcript = ""
+                                    if aria_transcript.strip():
+                                        await websocket.send_text(json.dumps({
+                                            "type": "transcript",
+                                            "role": "aria",
+                                            "text": aria_transcript.strip()
+                                        }))
+                                        aria_transcript = ""
+    
+                    task_a = asyncio.create_task(receive_from_phone())
+                    task_b = asyncio.create_task(receive_from_google())
+    
+                    done, pending = await asyncio.wait(
+                        [task_a, task_b],
+                        return_when=asyncio.FIRST_COMPLETED
+                    )
+                    
+                    for task in pending:
+                        task.cancel()
 
-                task_a = asyncio.create_task(receive_from_phone())
-                task_b = asyncio.create_task(receive_from_google())
+                    phone_disconnected = (
+                        task_a in done
+                        and not task_a.cancelled()
+                        and isinstance(task_a.exception(), WebSocketDisconnect)
+                    )
+                    if phone_disconnected:
+                        print("Backend: iPhone disconnected. Ending session.")
+                        break
 
-                done, pending = await asyncio.wait(
-                    [task_a, task_b],
-                    return_when=asyncio.FIRST_COMPLETED
+                    consecutive_gemini_failures = 0
+    
+            except WebSocketDisconnect:
+                print("Backend: iPhone disconnected. Ending session.")
+                break
+            except Exception as e:
+                consecutive_gemini_failures += 1
+                print(
+                    f"Backend: Gemini session error (attempt {consecutive_gemini_failures}): {e}"
                 )
-                
-                for task in pending:
-                    task.cancel()
-
-        except WebSocketDisconnect:
-            print("Backend: iPhone disconnected. Ending session.")
-            break
-        except Exception as e:
-            print(f"Backend: Gemini Session error or timeout: {e}. Reconnecting in 1 second...")
-            await asyncio.sleep(1)
+                if consecutive_gemini_failures >= 3:
+                    await websocket.send_text(
+                        json.dumps(
+                            {
+                                "type": "error",
+                                "text": "Session unavailable. Please try again.",
+                            }
+                        )
+                    )
+                    await websocket.close()
+                    break
+                delay = GEMINI_RETRY_DELAYS[
+                    min(consecutive_gemini_failures - 1, len(GEMINI_RETRY_DELAYS) - 1)
+                ]
+                await asyncio.sleep(delay)
+    finally:
+        remaining = _open_sockets_by_user.get(user_id, 1) - 1
+        if remaining <= 0:
+            _open_sockets_by_user.pop(user_id, None)
+        else:
+            _open_sockets_by_user[user_id] = remaining

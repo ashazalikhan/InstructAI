@@ -90,9 +90,11 @@ export default function AdminDashboard() {
       }, 5000)
 
     } catch (err) {
-      console.error("Error dispatching job:", err)
-      const message = err instanceof Error ? err.message : 'An error occurred while dispatching the job.'
-      setErrorMessage(message)
+      console.error(
+        'Error dispatching job:',
+        err instanceof Error ? err.message : err
+      )
+      setErrorMessage('Something went wrong. Please try again.')
     } finally {
       setIsSubmitting(false)
     }

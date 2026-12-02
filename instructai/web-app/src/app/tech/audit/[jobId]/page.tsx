@@ -81,6 +81,21 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
         setJobType(jobData.job_type);
       }
 
+      const wsBase = process.env.NEXT_PUBLIC_BACKEND_WS_URL;
+      if (!wsBase) {
+        setStatus("Error");
+        alert("Something went wrong. Please try again.");
+        console.error("NEXT_PUBLIC_BACKEND_WS_URL is not configured");
+        return;
+      }
+
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (!accessToken) {
+        router.push('/');
+        return;
+      }
+
       // 1. Check if Apple is hiding the Camera API entirely (Usually an HTTP vs HTTPS issue)
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         alert("🚨 SECURITY BLOCK: Safari hid the camera API. Check that your URL starts with 'https://'");
@@ -105,14 +120,14 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
 
       setIsCameraStarted(true);
 
-      // Setup WebSocket. The backend URL comes from NEXT_PUBLIC_BACKEND_WS_URL so it
-      // can be configured per environment (Vercel/local/tunnel) without code changes.
-      let wsUrl = process.env.NEXT_PUBLIC_BACKEND_WS_URL || "wss://pretense-citable-uncut.ngrok-free.dev/ws";
-      if (jobData?.job_type) {
-        wsUrl += `?job_type=${encodeURIComponent(jobData.job_type)}`;
-      }
-
-      const ws = new WebSocket(wsUrl);
+      const resolvedJobType = jobData?.job_type ?? jobType;
+      const wsQuery = new URLSearchParams({
+        token: accessToken,
+        job_id: jobId,
+        job_type: resolvedJobType,
+      });
+      const wsSeparator = wsBase.includes("?") ? "&" : "?";
+      const ws = new WebSocket(`${wsBase}${wsSeparator}${wsQuery.toString()}`);
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -200,9 +215,13 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
       };
 
       ws.onerror = () => setStatus("Error");
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         setStatus("Disconnected");
         if (intervalIdRef.current) clearInterval(intervalIdRef.current);
+        if (event.code === 1008) {
+          alert("Session expired. Please sign in again.");
+          router.push("/");
+        }
       };
 
     } catch (err) {
@@ -285,10 +304,7 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
     if (isPaused) {
       setIsPaused(false);
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ 
-          type: "text", 
-          text: "I have returned. Briefly summarize what we just did and tell me the exact next step." 
-        }));
+        wsRef.current.send(JSON.stringify({ type: "command", name: "resume" }));
       }
     } else {
       setIsPaused(true);
@@ -327,10 +343,7 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
       captureAndSendFrame();
       
       // Inject the explicit command
-      wsRef.current.send(JSON.stringify({ 
-        type: "text", 
-        text: "I have pressed the Verify Frame button. Please analyze the exact live video frame you just received, acknowledge what you see, and tell me the next step." 
-      }));
+      wsRef.current.send(JSON.stringify({ type: "command", name: "verify" }));
       
       // Reset status back to online after a short delay
       setTimeout(() => setStatus("AI Online"), 1500);
@@ -341,15 +354,49 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
     setIsEnding(true);
     try {
       const supabase = createClient();
-      await supabase
+      const {
+        data: { user },
+        error: userError,
+      } = await supabase.auth.getUser();
+
+      if (userError || !user) {
+        console.error('Error completing audit:', userError?.message ?? 'No user');
+        alert('Something went wrong. Please try again.');
+        setIsEnding(false);
+        return;
+      }
+
+      const { data, error } = await supabase
         .from('jobs')
         .update({ status: 'Completed' })
-        .eq('id', jobId);
+        .eq('id', jobId)
+        .eq('assigned_tech_id', user.id)
+        .select();
+
+      if (error) {
+        console.error('Error completing audit:', error.message);
+        alert('Something went wrong. Please try again.');
+        setIsEnding(false);
+        return;
+      }
+
+      if (!data?.length) {
+        console.error('Error completing audit: no rows updated');
+        alert('Something went wrong. Please try again.');
+        setIsEnding(false);
+        return;
+      }
+
+      router.refresh();
+      router.push('/tech/queue');
     } catch (e) {
-      console.error('Error completing audit:', e);
+      console.error(
+        'Error completing audit:',
+        e instanceof Error ? e.message : e
+      );
+      alert('Something went wrong. Please try again.');
+      setIsEnding(false);
     }
-    router.refresh();
-    router.push('/tech/queue');
   };
 
   return (

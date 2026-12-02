@@ -95,9 +95,9 @@ The web app will run at http://localhost:3000.
 Note on Secure Contexts (Mobile Testing Locally)
 Because the web app requires access to navigator.mediaDevices (Camera and Microphone), modern browsers enforce a Secure Context. When testing on a separate device (like a mobile phone) without using the Vercel deployment, you must expose both the frontend and backend over HTTPS/WSS.
 
-Use ngrok to tunnel the backend: ngrok http 8000 (Update the Web App WebSocket URL to the ngrok wss:// address).
+Expose the backend over HTTPS/WSS (for example with a tunnel to port 8000) and set `NEXT_PUBLIC_BACKEND_WS_URL` to the public `wss://` WebSocket URL.
 
-Use Cloudflare Tunnels or ngrok to tunnel the Next.js frontend (port 3000):
+Use Cloudflare Tunnels to expose the Next.js frontend (port 3000):
 
 Bash
 npx cloudflared tunnel --url http://localhost:3000 --http-host-header localhost
