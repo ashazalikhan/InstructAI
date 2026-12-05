@@ -48,10 +48,10 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // Audio playback queue
-  const audioQueue = useRef<HTMLAudioElement[]>([]);
-  const isPlaying = useRef(false);
-  const currentAudioRef = useRef<HTMLAudioElement | null>(null);
+  const OUTPUT_SAMPLE_RATE = 24000;
+  const nextPlaybackTimeRef = useRef(0);
+  const scheduledSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+  const micSampleRateRef = useRef(16000);
 
   // Refs for cleanup
   const streamRef = useRef<MediaStream | null>(null);
@@ -66,6 +66,16 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
   // The function is now triggered manually by the button, not automatically
   const startCameraAndAudio = async () => {
     try {
+      let audioResumePromise: Promise<void> | undefined;
+      const AudioContextClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioContextClass) {
+        const audioCtx = new AudioContextClass();
+        audioCtxRef.current = audioCtx;
+        micSampleRateRef.current = audioCtx.sampleRate;
+        nextPlaybackTimeRef.current = audioCtx.currentTime;
+        audioResumePromise = audioCtx.resume();
+      }
+
       // --- THE SAFARI AUDIO UNLOCKER ---
       // This is a microscopic, completely silent WAV file.
       // Playing it immediately on tap permanently unlocks Safari's speaker access.
@@ -120,6 +130,10 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
 
       streamRef.current = stream;
 
+      if (audioResumePromise) {
+        await audioResumePromise;
+      }
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
@@ -140,11 +154,9 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
         setStatus("AI Online");
 
         // Set up audio capture using AudioContext and AudioWorklet
-        const AudioContextClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (AudioContextClass) {
-          const setupAudioWorklet = async () => {
-            const audioCtx = new AudioContextClass({ sampleRate: 16000 });
-            audioCtxRef.current = audioCtx;
+        const setupAudioWorklet = async () => {
+            const audioCtx = audioCtxRef.current;
+            if (!audioCtx) return;
 
             const source = audioCtx.createMediaStreamSource(stream);
             sourceRef.current = source;
@@ -153,15 +165,19 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
             const workletNode = new AudioWorkletNode(audioCtx, 'audio-processor');
             workletNodeRef.current = workletNode;
 
+            const silentSink = audioCtx.createGain();
+            silentSink.gain.value = 0;
+
             source.connect(workletNode);
-            workletNode.connect(audioCtx.destination);
+            workletNode.connect(silentSink);
+            silentSink.connect(audioCtx.destination);
 
             workletNode.port.onmessage = (event) => {
               if (isPausedRef.current) return;
               // Push-to-talk: only stream mic audio while the technician holds the button
               if (!isHoldingRef.current) return;
               if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                const inputData = event.data;
+                const inputData = event.data as Float32Array;
                 const pcmData = new Int16Array(inputData.length);
                 for (let i = 0; i < inputData.length; i++) {
                   const s = Math.max(-1, Math.min(1, inputData[i]));
@@ -176,13 +192,13 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
 
                 wsRef.current.send(JSON.stringify({
                   type: "audio",
-                  data: base64Audio
+                  data: base64Audio,
+                  sample_rate: micSampleRateRef.current,
                 }));
               }
             };
-          };
-          setupAudioWorklet().catch(e => console.error("Error setting up audio worklet:", e));
-        }
+        };
+        setupAudioWorklet().catch(e => console.error("Error setting up audio worklet:", e));
 
         // Start sending video frames (skip tick if another capture is in flight)
         intervalIdRef.current = setInterval(() => {
@@ -207,13 +223,8 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
           }
           // THE KILL SWITCH: If the AI hears you, empty the queue and stop playing!
           else if (message.type === "interrupt") {
-            console.log("User interrupted! Clearing audio queue...");
-            audioQueue.current = []; // Empty the upcoming audio
-            if (currentAudioRef.current) {
-              currentAudioRef.current.pause(); // Stop the current audio
-              currentAudioRef.current = null;
-              isPlaying.current = false;
-            }
+            console.log("User interrupted! Stopping scheduled playback...");
+            stopScheduledPlayback();
           }
           else if (message.type === "frame_rejected" && message.reason === "too_large") {
             setFrameNotice("Frame too large — skipped.");
@@ -366,33 +377,68 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
     }
   };
 
-  const playAudio = (base64Audio: string) => {
-    const audioSrc = `data:audio/wav;base64,${base64Audio}`;
-    const audio = new Audio(audioSrc);
-    audioQueue.current.push(audio);
-    playNextAudio();
+  const stopScheduledPlayback = () => {
+    for (const source of scheduledSourcesRef.current) {
+      try {
+        source.stop();
+      } catch {
+        // already stopped
+      }
+    }
+    scheduledSourcesRef.current = [];
+    const ctx = audioCtxRef.current;
+    if (ctx && ctx.state !== 'closed') {
+      nextPlaybackTimeRef.current = ctx.currentTime;
+    }
   };
 
-  const playNextAudio = () => {
-    if (isPlaying.current || audioQueue.current.length === 0) return;
-
-    isPlaying.current = true;
-    const audio = audioQueue.current.shift();
-    if (audio) {
-      currentAudioRef.current = audio; // Track the playing chunk so pause/interrupt can stop it
-      audio.onended = () => {
-        currentAudioRef.current = null;
-        isPlaying.current = false;
-        playNextAudio();
-      };
-      // THE FIX: We catch the error quietly so Next.js ignores it.
-      audio.play().catch(e => {
-        console.warn(`Audio chunk skipped: ${e.name}`);
-        currentAudioRef.current = null;
-        isPlaying.current = false;
-        playNextAudio();
-      });
+  const playAudio = async (base64Audio: string) => {
+    const ctx = audioCtxRef.current;
+    if (!ctx || ctx.state === 'closed') return;
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
     }
+
+    const binary = window.atob(base64Audio);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const pcm16 = new Int16Array(
+      bytes.buffer,
+      bytes.byteOffset,
+      bytes.byteLength / 2
+    );
+    const float32 = new Float32Array(pcm16.length);
+    for (let i = 0; i < pcm16.length; i++) {
+      float32[i] = pcm16[i] / 32768;
+    }
+
+    const audioBuffer = ctx.createBuffer(
+      1,
+      float32.length,
+      OUTPUT_SAMPLE_RATE
+    );
+    audioBuffer.copyToChannel(float32, 0);
+
+    const source = ctx.createBufferSource();
+    source.buffer = audioBuffer;
+    source.connect(ctx.destination);
+
+    const now = ctx.currentTime;
+    if (nextPlaybackTimeRef.current < now) {
+      nextPlaybackTimeRef.current = now;
+    }
+    source.start(nextPlaybackTimeRef.current);
+    nextPlaybackTimeRef.current += audioBuffer.duration;
+
+    scheduledSourcesRef.current.push(source);
+    source.onended = () => {
+      const idx = scheduledSourcesRef.current.indexOf(source);
+      if (idx >= 0) {
+        scheduledSourcesRef.current.splice(idx, 1);
+      }
+    };
   };
 
   const handleFinishJob = () => {
@@ -408,14 +454,7 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
       }
     } else {
       setIsPaused(true);
-      // Instant audio kill-switch
-      audioQueue.current = [];
-      if (currentAudioRef.current) {
-        currentAudioRef.current.pause();
-        currentAudioRef.current.currentTime = 0;
-        currentAudioRef.current = null;
-        isPlaying.current = false;
-      }
+      stopScheduledPlayback();
     }
   };
 
