@@ -32,6 +32,9 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
   const [isHolding, setIsHolding] = useState(false);
   const isHoldingRef = useRef(isHolding);
 
+  const [frameNotice, setFrameNotice] = useState<string | null>(null);
+  const frameNoticeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
     isPausedRef.current = isPaused;
   }, [isPaused]);
@@ -56,6 +59,9 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const intervalIdRef = useRef<NodeJS.Timeout | null>(null);
+  const frameCaptureLockHeldRef = useRef(false);
+  const frameCaptureLockWaitersRef = useRef<Array<() => void>>([]);
+  const verifyInFlightRef = useRef(false);
 
   // The function is now triggered manually by the button, not automatically
   const startCameraAndAudio = async () => {
@@ -178,9 +184,9 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
           setupAudioWorklet().catch(e => console.error("Error setting up audio worklet:", e));
         }
 
-        // Start sending video frames
+        // Start sending video frames (skip tick if another capture is in flight)
         intervalIdRef.current = setInterval(() => {
-          captureAndSendFrame();
+          void captureAndSendFrame().catch(() => {});
         }, 2000);
       };
 
@@ -208,6 +214,16 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
               currentAudioRef.current = null;
               isPlaying.current = false;
             }
+          }
+          else if (message.type === "frame_rejected" && message.reason === "too_large") {
+            setFrameNotice("Frame too large — skipped.");
+            if (frameNoticeTimeoutRef.current) {
+              clearTimeout(frameNoticeTimeoutRef.current);
+            }
+            frameNoticeTimeoutRef.current = setTimeout(() => {
+              setFrameNotice(null);
+              frameNoticeTimeoutRef.current = null;
+            }, 3000);
           }
         } catch (e) {
           console.error("Error parsing message", e);
@@ -237,6 +253,7 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
   useEffect(() => {
     return () => {
       if (intervalIdRef.current) clearInterval(intervalIdRef.current);
+      if (frameNoticeTimeoutRef.current) clearTimeout(frameNoticeTimeoutRef.current);
       if (wsRef.current) wsRef.current.close();
       if (workletNodeRef.current) workletNodeRef.current.disconnect();
       if (sourceRef.current) sourceRef.current.disconnect();
@@ -245,24 +262,107 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
     };
   }, []);
 
-  const captureAndSendFrame = () => {
-    if (isPausedRef.current) return;
-    if (!videoRef.current || !canvasRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+  const MAX_FRAME_LONG_SIDE = 768;
+  const FRAME_JPEG_QUALITY = 0.55;
+  const WS_DRAIN_MAX_MS = 1500;
 
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext('2d');
+  const acquireFrameCaptureLock = (wait: boolean): Promise<boolean> => {
+    if (!frameCaptureLockHeldRef.current) {
+      frameCaptureLockHeldRef.current = true;
+      return Promise.resolve(true);
+    }
+    if (!wait) {
+      return Promise.resolve(false);
+    }
+    return new Promise((resolve) => {
+      frameCaptureLockWaitersRef.current.push(() => {
+        frameCaptureLockHeldRef.current = true;
+        resolve(true);
+      });
+    });
+  };
 
-    if (ctx && video.videoWidth > 0 && video.videoHeight > 0) {
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      
-      canvas.toBlob((blob) => {
-        if (blob && wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(blob);
+  const releaseFrameCaptureLock = () => {
+    const next = frameCaptureLockWaitersRef.current.shift();
+    if (next) {
+      next();
+    } else {
+      frameCaptureLockHeldRef.current = false;
+    }
+  };
+
+  const waitForWsDrain = (ws: WebSocket): Promise<void> =>
+    new Promise((resolve) => {
+      const deadline = performance.now() + WS_DRAIN_MAX_MS;
+      const check = () => {
+        if (ws.readyState !== WebSocket.OPEN) {
+          resolve();
+          return;
         }
-      }, 'image/jpeg', 0.8);
+        if (ws.bufferedAmount === 0 || performance.now() >= deadline) {
+          resolve();
+          return;
+        }
+        setTimeout(check, 10);
+      };
+      check();
+    });
+
+  const sendFrameBlob = async (blob: Blob, options?: { verify?: boolean }) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      throw new Error("WebSocket not open");
+    }
+    if (options?.verify) {
+      ws.send(JSON.stringify({ type: "frame_meta", verify: true }));
+    }
+    ws.send(blob);
+    await waitForWsDrain(ws);
+  };
+
+  const captureAndSendFrame = async (options?: { verify?: boolean }): Promise<void> => {
+    const acquired = await acquireFrameCaptureLock(!!options?.verify);
+    if (!acquired) {
+      return;
+    }
+    try {
+      if (isPausedRef.current && !options?.verify) {
+        return;
+      }
+      if (!videoRef.current || !canvasRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        throw new Error("Capture unavailable");
+      }
+
+      const video = videoRef.current;
+      const canvas = canvasRef.current;
+      const ctx = canvas.getContext('2d');
+
+      if (!ctx || video.videoWidth <= 0 || video.videoHeight <= 0) {
+        throw new Error("Video not ready");
+      }
+
+      let targetW = video.videoWidth;
+      let targetH = video.videoHeight;
+      const longSide = Math.max(targetW, targetH);
+      if (longSide > MAX_FRAME_LONG_SIDE) {
+        const scale = MAX_FRAME_LONG_SIDE / longSide;
+        targetW = Math.round(targetW * scale);
+        targetH = Math.round(targetH * scale);
+      }
+
+      canvas.width = targetW;
+      canvas.height = targetH;
+      ctx.drawImage(video, 0, 0, targetW, targetH);
+
+      const blob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob(resolve, 'image/jpeg', FRAME_JPEG_QUALITY);
+      });
+      if (!blob) {
+        throw new Error("Failed to encode frame");
+      }
+      await sendFrameBlob(blob, options);
+    } finally {
+      releaseFrameCaptureLock();
     }
   };
 
@@ -334,18 +434,23 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
     setIsHolding(false);
   };
 
-  const handleManualVerify = () => {
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      // Temporarily set status to show it's processing the frame
-      setStatus("Connecting..."); 
-      
-      // FORCE AN IMMEDIATE FRAME CAPTURE BEFORE ASKING THE AI TO LOOK
-      captureAndSendFrame();
-      
-      // Inject the explicit command
-      wsRef.current.send(JSON.stringify({ type: "command", name: "verify" }));
-      
-      // Reset status back to online after a short delay
+  const handleManualVerify = async () => {
+    if (verifyInFlightRef.current) return;
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+
+    verifyInFlightRef.current = true;
+    setStatus("Connecting...");
+
+    try {
+      await captureAndSendFrame({ verify: true });
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "command", name: "verify" }));
+      }
+    } catch (e) {
+      console.error("Verify frame send failed:", e);
+    } finally {
+      verifyInFlightRef.current = false;
       setTimeout(() => setStatus("AI Online"), 1500);
     }
   };
@@ -426,6 +531,12 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
               <p className="text-xs font-semibold text-white/90">Job #{jobId.slice(0, 4).toUpperCase()}</p>
               <p className="text-[10px] uppercase tracking-wide text-white/50">{jobType}</p>
             </div>
+
+            {frameNotice && (
+              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 px-3 py-2 rounded-lg bg-amber-500/90 text-black text-xs font-semibold shadow-lg max-w-[90%] text-center">
+                {frameNotice}
+              </div>
+            )}
 
             {/* Scan-corner brackets */}
             <div className="pointer-events-none absolute inset-6 z-10">

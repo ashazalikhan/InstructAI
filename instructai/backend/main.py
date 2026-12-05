@@ -30,7 +30,7 @@ ALLOWED_ORIGINS = [
 GEMINI_LIVE_MODEL = "gemini-3.8-live"
 
 MAX_VIDEO_FRAME_BYTES = 300 * 1024
-MIN_VIDEO_FRAME_INTERVAL_S = 2.0
+MIN_VIDEO_FRAME_INTERVAL_S = 1.0
 MAX_AUDIO_B64_CHARS = 100_000
 MAX_TEXT_MESSAGE_CHARS = 10_000
 WS_MESSAGE_RATE_LIMIT = 100
@@ -267,6 +267,7 @@ async def websocket_endpoint(
                         message_times: list[float] = []
                         audio_byte_samples: list[tuple[float, int]] = []
                         last_accepted_frame_time = 0.0
+                        bypass_interval_for_next_frame = False
                         try:
                             while True:
                                 message = await websocket.receive()
@@ -300,12 +301,31 @@ async def websocket_endpoint(
                                 if "bytes" in message and message["bytes"]:
                                     raw_bytes = message["bytes"]
                                     if len(raw_bytes) > MAX_VIDEO_FRAME_BYTES:
+                                        bypass_interval_for_next_frame = False
+                                        await websocket.send_text(
+                                            json.dumps(
+                                                {
+                                                    "type": "frame_rejected",
+                                                    "reason": "too_large",
+                                                }
+                                            )
+                                        )
                                         continue
                                     if (
                                         first_frame_received
+                                        and not bypass_interval_for_next_frame
                                         and now - last_accepted_frame_time
                                         < MIN_VIDEO_FRAME_INTERVAL_S
                                     ):
+                                        bypass_interval_for_next_frame = False
+                                        await websocket.send_text(
+                                            json.dumps(
+                                                {
+                                                    "type": "frame_rejected",
+                                                    "reason": "too_soon",
+                                                }
+                                            )
+                                        )
                                         continue
                                     
                                     if not first_frame_received:
@@ -327,6 +347,8 @@ async def websocket_endpoint(
                                             video=types.Blob(data=raw_bytes, mime_type="image/jpeg")
                                         )
                                     last_accepted_frame_time = now
+                                    if bypass_interval_for_next_frame:
+                                        bypass_interval_for_next_frame = False
                                         
                                 elif "text" in message and message["text"]:
                                     data = message["text"]
@@ -350,6 +372,12 @@ async def websocket_endpoint(
                                                         await session.send_realtime_input(
                                                             text=prompt
                                                         )
+
+                                            elif msg_type == "frame_meta":
+                                                if json_msg.get("verify") is True:
+                                                    bypass_interval_for_next_frame = (
+                                                        True
+                                                    )
 
                                             elif msg_type == "audio":
                                                 audio_b64 = json_msg.get("data")
