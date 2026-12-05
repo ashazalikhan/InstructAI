@@ -1,5 +1,3 @@
-import wave
-import io 
 import os
 import json
 import base64
@@ -402,24 +400,37 @@ async def websocket_endpoint(
                                                     nbytes
                                                     for _, nbytes in audio_byte_samples
                                                 )
+                                                sample_rate = json_msg.get(
+                                                    "sample_rate"
+                                                )
+                                                if (
+                                                    not isinstance(
+                                                        sample_rate, (int, float)
+                                                    )
+                                                    or sample_rate <= 0
+                                                ):
+                                                    sample_rate = 16000
+                                                sample_rate = int(sample_rate)
+                                                max_audio_bps = int(
+                                                    MAX_AUDIO_BYTES_PER_SECOND
+                                                    * (sample_rate / 16000)
+                                                )
                                                 if (
                                                     audio_bytes_in_window
-                                                    > MAX_AUDIO_BYTES_PER_SECOND
+                                                    > max_audio_bps
                                                 ):
                                                     continue
-                                                raw_payload = {
-                                                    "realtime_input": {
-                                                        "audio": {
-                                                            "mime_type": "audio/pcm;rate=16000",
-                                                            "data": audio_b64
-                                                        }
-                                                    }
-                                                }
-                                                json_payload = json.dumps(raw_payload)
-                                                if hasattr(session, '_ws'):
-                                                    await session._ws.send(json_payload)
-                                                elif hasattr(session, '_websocket'):
-                                                    await session._websocket.send(json_payload)
+                                                pcm_bytes = base64.b64decode(
+                                                    audio_b64
+                                                )
+                                                await session.send_realtime_input(
+                                                    audio=types.Blob(
+                                                        data=pcm_bytes,
+                                                        mime_type=(
+                                                            f"audio/pcm;rate={sample_rate}"
+                                                        ),
+                                                    )
+                                                )
                                     except json.JSONDecodeError:
                                         print("Error: Received invalid JSON.")
                         
@@ -432,7 +443,6 @@ async def websocket_endpoint(
     
                     async def receive_from_google():
                         nonlocal session_resumption_handle
-                        pcm_buffer = bytearray() 
                         aria_transcript = ""   # ARIA's spoken words (output transcription)
                         tech_transcript = ""   # Technician's spoken words (input transcription)
                         
@@ -457,7 +467,6 @@ async def websocket_endpoint(
     
                                 if getattr(server_content, 'interrupted', False):
                                     print("Backend: AI was interrupted by the user! Sending kill switch...")
-                                    pcm_buffer.clear()
                                     aria_transcript = ""
                                     await websocket.send_text(json.dumps({"type": "interrupt"}))
                                     continue # Skip the rest of this loop and wait for the new response
@@ -475,46 +484,19 @@ async def websocket_endpoint(
                                 if model_turn is not None:
                                     for part in model_turn.parts:
                                         if part.inline_data and part.inline_data.data:
-                                            pcm_buffer.extend(part.inline_data.data)
-                                            
-                                            # Send chunks if it's a really long sentence (48,000 bytes)
-                                            if len(pcm_buffer) >= 48000:
-                                                wav_io = io.BytesIO()
-                                                with wave.open(wav_io, 'wb') as wav_file:
-                                                    wav_file.setnchannels(1)       
-                                                    wav_file.setsampwidth(2)       
-                                                    wav_file.setframerate(24000)   
-                                                    wav_file.writeframes(pcm_buffer)
-                                                
-                                                wav_data = wav_io.getvalue()
-                                                base64_audio = base64.b64encode(wav_data).decode("utf-8")
-                                                
-                                                await websocket.send_text(json.dumps({
-                                                    "type": "audio",
-                                                    "data": base64_audio
-                                                }))
-                                                pcm_buffer.clear()
+                                            base64_audio = base64.b64encode(
+                                                part.inline_data.data
+                                            ).decode("utf-8")
+                                            await websocket.send_text(
+                                                json.dumps(
+                                                    {
+                                                        "type": "audio",
+                                                        "data": base64_audio,
+                                                    }
+                                                )
+                                            )
     
-                                # THE FLUSH COMMAND: If AI is done talking, send whatever is left in the bucket!
                                 if server_content.turn_complete:
-                                    if len(pcm_buffer) > 0:
-                                        print("Backend: AI finished sentence. Flushing remaining audio to phone...")
-                                        wav_io = io.BytesIO()
-                                        with wave.open(wav_io, 'wb') as wav_file:
-                                            wav_file.setnchannels(1)
-                                            wav_file.setsampwidth(2)
-                                            wav_file.setframerate(24000)
-                                            wav_file.writeframes(pcm_buffer)
-                                            
-                                        wav_data = wav_io.getvalue()
-                                        base64_audio = base64.b64encode(wav_data).decode("utf-8")
-                                        
-                                        await websocket.send_text(json.dumps({
-                                            "type": "audio",
-                                            "data": base64_audio
-                                        }))
-                                        pcm_buffer.clear()
-    
                                     # Flush the completed transcripts for this turn.
                                     # Technician first (what they said), then ARIA's reply.
                                     if tech_transcript.strip():
