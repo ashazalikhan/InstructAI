@@ -81,16 +81,9 @@ export default function LoginPage() {
         if (data.user) {
           const { error: insertError } = await supabase
             .from('profiles')
-            .insert([
-              {
-                id: data.user.id,
-                email,
-                first_name: firstName,
-                last_name: lastName,
-                phone,
-              }
-            ])
-            
+            .update({ first_name: firstName, last_name: lastName, phone })
+            .eq('id', data.user.id)
+
           if (insertError) {
             console.error(insertError.message)
             setErrorMsg('Something went wrong. Please try again.')
