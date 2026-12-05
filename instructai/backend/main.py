@@ -227,6 +227,7 @@ async def websocket_endpoint(
     
         GEMINI_RETRY_DELAYS = (1, 2, 4)
         consecutive_gemini_failures = 0
+        session_resumption_handle: str | None = None
 
         while True:
             try:
@@ -246,14 +247,20 @@ async def websocket_endpoint(
                     input_audio_transcription=types.AudioTranscriptionConfig(),
                     system_instruction=types.Content(
                         parts=[types.Part.from_text(text=active_prompt)]
-                    )
+                    ),
+                    context_window_compression=types.ContextWindowCompressionConfig(
+                        sliding_window=types.SlidingWindow(),
+                    ),
+                    session_resumption=types.SessionResumptionConfig(
+                        handle=session_resumption_handle,
+                    ),
                 )
         
                 print("Backend: Dialing Gemini...")
                 async with client.aio.live.connect(model=GEMINI_LIVE_MODEL, config=config) as session:
                     print("Backend: Connected to Gemini Live! Waiting for first image frame...")
                     
-                    first_frame_received = False
+                    first_frame_received = session_resumption_handle is not None
                     
                     async def receive_from_phone():
                         nonlocal first_frame_received
@@ -396,11 +403,27 @@ async def websocket_endpoint(
                             print(f"Backend: Error receiving from phone: {e}")
     
                     async def receive_from_google():
+                        nonlocal session_resumption_handle
                         pcm_buffer = bytearray() 
                         aria_transcript = ""   # ARIA's spoken words (output transcription)
                         tech_transcript = ""   # Technician's spoken words (input transcription)
                         
                         async for response in session.receive():
+                            resumption_update = response.session_resumption_update
+                            if resumption_update is not None:
+                                new_handle = resumption_update.new_handle
+                                if new_handle:
+                                    session_resumption_handle = new_handle
+
+                            go_away = response.go_away
+                            if go_away is not None:
+                                print(
+                                    "Backend: Gemini GoAway received "
+                                    f"(time_left={go_away.time_left}). "
+                                    "Reconnecting with saved session resumption handle..."
+                                )
+                                break
+
                             server_content = response.server_content
                             if server_content is not None:
     
@@ -491,6 +514,8 @@ async def websocket_endpoint(
                     
                     for task in pending:
                         task.cancel()
+                    if pending:
+                        await asyncio.gather(*pending, return_exceptions=True)
 
                     phone_disconnected = (
                         task_a in done
