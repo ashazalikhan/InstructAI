@@ -62,9 +62,17 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
   const frameCaptureLockHeldRef = useRef(false);
   const frameCaptureLockWaitersRef = useRef<Array<() => void>>([]);
   const verifyInFlightRef = useRef(false);
+  const startInFlightRef = useRef(false);
+
+  const [isStarting, setIsStarting] = useState(false);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
 
   // The function is now triggered manually by the button, not automatically
   const startCameraAndAudio = async () => {
+    if (startInFlightRef.current) return;
+    startInFlightRef.current = true;
+    setIsStarting(true);
+    setConnectionError(null);
     try {
       let audioResumePromise: Promise<void> | undefined;
       const AudioContextClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -147,10 +155,19 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
         job_type: resolvedJobType,
       });
       const wsSeparator = wsBase.includes("?") ? "&" : "?";
+      const existingWs = wsRef.current;
+      if (
+        existingWs &&
+        (existingWs.readyState === WebSocket.CONNECTING ||
+          existingWs.readyState === WebSocket.OPEN)
+      ) {
+        existingWs.close();
+      }
       const ws = new WebSocket(`${wsBase}${wsSeparator}${wsQuery.toString()}`);
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (wsRef.current !== ws) return;
         setStatus("AI Online");
 
         // Set up audio capture using AudioContext and AudioWorklet
@@ -207,6 +224,7 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
       };
 
       ws.onmessage = (event) => {
+        if (wsRef.current !== ws) return;
         if (isPausedRef.current) return;
         try {
           const message = JSON.parse(event.data);
@@ -241,13 +259,20 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
         }
       };
 
-      ws.onerror = () => setStatus("Error");
+      ws.onerror = () => {
+        if (wsRef.current !== ws) return;
+        setStatus("Error");
+      };
       ws.onclose = (event) => {
+        if (wsRef.current !== ws) return;
         setStatus("Disconnected");
         if (intervalIdRef.current) clearInterval(intervalIdRef.current);
         if (event.code === 1008) {
           alert("Session expired. Please sign in again.");
           router.push("/");
+        } else if (event.code !== 1000) {
+          setConnectionError("Could not connect to ARIA. Tap retry.");
+          setIsCameraStarted(false);
         }
       };
 
@@ -257,6 +282,9 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
       const e = err as Error;
       alert(`🚨 CAMERA ERROR: ${e.name} - ${e.message}`);
       setStatus("Error");
+    } finally {
+      startInFlightRef.current = false;
+      setIsStarting(false);
     }
   };
 
@@ -600,7 +628,8 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
             <p className="text-white/60 mb-8 text-center max-w-xs font-medium">Tap below to activate your camera and connect to ARIA.</p>
             <button
               onClick={startCameraAndAudio}
-              className="touch-manipulation bg-indigo-600 hover:bg-indigo-500 text-white px-8 py-4 rounded-full text-xl font-bold shadow-lg shadow-indigo-900/40 transition-all active:scale-95"
+              disabled={isStarting}
+              className="touch-manipulation bg-indigo-600 hover:bg-indigo-500 text-white px-8 py-4 rounded-full text-xl font-bold shadow-lg shadow-indigo-900/40 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Start AI Audit
             </button>
@@ -621,11 +650,25 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
               ARIA {status === 'AI Online' ? '· Speaking' : '· Standby'}
             </span>
           </div>
-          <p className="text-[15px] leading-snug font-medium text-white">
-            {currentAriaMessage || (status === 'AI Online'
-              ? 'Listening… show me the equipment and I\'ll guide you.'
-              : 'Start the audit to connect with ARIA.')}
-          </p>
+          {connectionError ? (
+            <div className="space-y-3">
+              <p className="text-[15px] leading-snug font-medium text-white">{connectionError}</p>
+              <button
+                type="button"
+                onClick={startCameraAndAudio}
+                disabled={isStarting}
+                className="touch-manipulation bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-full text-sm font-bold disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            <p className="text-[15px] leading-snug font-medium text-white">
+              {currentAriaMessage || (status === 'AI Online'
+                ? 'Listening… show me the equipment and I\'ll guide you.'
+                : 'Start the audit to connect with ARIA.')}
+            </p>
+          )}
         </div>
 
         {/* ZONE 3 — Conversation transcript */}
