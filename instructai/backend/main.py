@@ -1,5 +1,6 @@
 import os
 import json
+import logging
 import base64
 import asyncio
 import time
@@ -15,8 +16,8 @@ from google.genai import types
 # Load environment variables
 load_dotenv()
 
-SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
-SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "").strip()
 
 _allowed_origins_raw = os.getenv("ALLOWED_ORIGINS", "")
 ALLOWED_ORIGINS = [
@@ -114,7 +115,7 @@ ALLOWED_COMMANDS = {
 }
 
 # Initialize Gemini Client
-api_key = os.getenv("GEMINI_API_KEY")
+api_key = (os.getenv("GEMINI_API_KEY") or "").strip() or None
 client = None
 if api_key and api_key != "your_gemini_api_key_here":
     client = genai.Client(api_key=api_key)
@@ -145,7 +146,8 @@ async def verify_user(token: str) -> str | None:
         user = response.json()
         user_id = user.get("id")
         return user_id if user_id else None
-    except httpx.HTTPError:
+    except Exception as e:
+        logging.warning("verify_user failed: %s: %s", type(e).__name__, e)
         return None
 
 
@@ -170,7 +172,8 @@ async def user_owns_job(token: str, job_id: str, user_id: str) -> bool:
         if not isinstance(rows, list) or len(rows) != 1:
             return False
         return rows[0].get("assigned_tech_id") == user_id
-    except httpx.HTTPError:
+    except Exception as e:
+        logging.warning("user_owns_job failed: %s: %s", type(e).__name__, e)
         return False
 
 
