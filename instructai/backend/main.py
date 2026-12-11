@@ -36,7 +36,7 @@ WS_MESSAGE_RATE_LIMIT = 100
 WS_MESSAGE_RATE_WINDOW_S = 10.0
 MAX_AUDIO_BYTES_PER_SECOND = 64_000
 
-_open_sockets_by_user: dict[str, int] = {}
+_live_socket_by_user: dict[str, WebSocket] = {}
 
 app = FastAPI(title="InstructAI Backend")
 
@@ -207,13 +207,12 @@ async def websocket_endpoint(
         await websocket.close(code=1008)
         return
 
-    if _open_sockets_by_user.get(user_id, 0) >= 2:
-        await websocket.close(code=1008)
-        return
-
-    _open_sockets_by_user[user_id] = _open_sockets_by_user.get(user_id, 0) + 1
     try:
         await websocket.accept()
+        previous = _live_socket_by_user.get(user_id)
+        if previous is not None:
+            await previous.close(code=1000, reason="Replaced by a new session")
+        _live_socket_by_user[user_id] = websocket
         print(f"Backend: iPhone connected. Job Type: {job_type}")
     
         active_prompt = SETUP_PROMPT if job_type == "Setup" else DIAGNOSTIC_PROMPT
@@ -565,8 +564,5 @@ async def websocket_endpoint(
                 ]
                 await asyncio.sleep(delay)
     finally:
-        remaining = _open_sockets_by_user.get(user_id, 1) - 1
-        if remaining <= 0:
-            _open_sockets_by_user.pop(user_id, None)
-        else:
-            _open_sockets_by_user[user_id] = remaining
+        if _live_socket_by_user.get(user_id) is websocket:
+            _live_socket_by_user.pop(user_id, None)
