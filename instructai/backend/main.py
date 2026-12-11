@@ -8,6 +8,7 @@ from uuid import UUID
 
 import httpx
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocketState
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from google import genai
@@ -227,9 +228,17 @@ async def websocket_endpoint(
     
         GEMINI_RETRY_DELAYS = (1, 2, 4)
         consecutive_gemini_failures = 0
+        consecutive_fast_redials = 0
         session_resumption_handle: str | None = None
 
         while True:
+            if websocket.client_state is not WebSocketState.CONNECTED:
+                print("Backend: phone gone, stopping session.")
+                break
+
+            loop_iteration_start = time.monotonic()
+            turn_complete_this_iteration = False
+
             try:
                 # We configure the AI with the Network Engineer Persona and Voice.
                 # Transcription is enabled for BOTH sides so the frontend can render
@@ -442,9 +451,19 @@ async def websocket_endpoint(
                             raise
                         except Exception as e:
                             print(f"Backend: Error receiving from phone: {e}")
+                            err_msg = str(e)
+                            if (
+                                "disconnect message has been received" in err_msg
+                                or websocket.client_state is not WebSocketState.CONNECTED
+                            ):
+                                print(
+                                    "Backend: iPhone connection closed "
+                                    "(socket already disconnected)."
+                                )
+                                raise WebSocketDisconnect(code=1000) from e
     
                     async def receive_from_google():
-                        nonlocal session_resumption_handle
+                        nonlocal session_resumption_handle, turn_complete_this_iteration
                         aria_transcript = ""   # ARIA's spoken words (output transcription)
                         tech_transcript = ""   # Technician's spoken words (input transcription)
                         
@@ -499,6 +518,7 @@ async def websocket_endpoint(
                                             )
     
                                 if server_content.turn_complete:
+                                    turn_complete_this_iteration = True
                                     # Flush the completed transcripts for this turn.
                                     # Technician first (what they said), then ARIA's reply.
                                     if tech_transcript.strip():
@@ -536,6 +556,27 @@ async def websocket_endpoint(
                     )
                     if phone_disconnected:
                         print("Backend: iPhone disconnected. Ending session.")
+                        break
+
+                    iteration_elapsed = time.monotonic() - loop_iteration_start
+                    if (
+                        iteration_elapsed < 2.0
+                        and not turn_complete_this_iteration
+                    ):
+                        consecutive_fast_redials += 1
+                    else:
+                        consecutive_fast_redials = 0
+
+                    if consecutive_fast_redials >= 3:
+                        await websocket.send_text(
+                            json.dumps(
+                                {
+                                    "type": "error",
+                                    "text": "Session unavailable. Please try again.",
+                                }
+                            )
+                        )
+                        await websocket.close()
                         break
 
                     consecutive_gemini_failures = 0
