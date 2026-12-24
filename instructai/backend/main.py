@@ -230,6 +230,7 @@ async def websocket_endpoint(
         consecutive_gemini_failures = 0
         consecutive_fast_redials = 0
         session_resumption_handle: str | None = None
+        wake_up_sent_this_connection = False
 
         while True:
             if websocket.client_state is not WebSocketState.CONNECTED:
@@ -268,7 +269,7 @@ async def websocket_endpoint(
                 async with client.aio.live.connect(model=GEMINI_LIVE_MODEL, config=config) as session:
                     print("Backend: Connected to Gemini Live! Waiting for first image frame...")
                     
-                    first_frame_received = session_resumption_handle is not None
+                    first_frame_received = False
                     
                     async def receive_from_phone():
                         nonlocal first_frame_received
@@ -336,7 +337,7 @@ async def websocket_endpoint(
                                         )
                                         continue
                                     
-                                    if not first_frame_received:
+                                    if not first_frame_received and not wake_up_sent_this_connection:
                                         print("Backend: First frame received! Sending wake-up prompt + image...")
                                         
                                         # Send the video frame FIRST so ARIA has something to look at
@@ -347,13 +348,12 @@ async def websocket_endpoint(
                                         
                                         # Then trigger ARIA to introduce itself and lead the first step
                                         await session.send_realtime_input(text=wake_up_prompt)
-                                        
-                                        first_frame_received = True
                                     else:
                                         # Continuous frames sent natively
                                         await session.send_realtime_input(
                                             video=types.Blob(data=raw_bytes, mime_type="image/jpeg")
                                         )
+                                    first_frame_received = True
                                     last_accepted_frame_time = now
                                     if bypass_interval_for_next_frame:
                                         bypass_interval_for_next_frame = False
@@ -462,7 +462,7 @@ async def websocket_endpoint(
                                 raise WebSocketDisconnect(code=1000) from e
     
                     async def receive_from_google():
-                        nonlocal session_resumption_handle, turn_complete_this_iteration
+                        nonlocal session_resumption_handle, turn_complete_this_iteration, wake_up_sent_this_connection
                         aria_transcript = ""   # ARIA's spoken words (output transcription)
                         tech_transcript = ""   # Technician's spoken words (input transcription)
                         
@@ -515,6 +515,8 @@ async def websocket_endpoint(
                                                     }
                                                 )
                                             )
+                                            if first_frame_received:
+                                                wake_up_sent_this_connection = True
     
                                 if server_content.turn_complete:
                                     turn_complete_this_iteration = True
