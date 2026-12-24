@@ -90,6 +90,11 @@ Once the problem is fixed, this overrides the next-action rule.
 Good: "You're back online and the light's holding steady. If it drops again in the next hour, note what you were doing when it happened."
 
 Every response must be grounded in what you see in the current frame.
+
+Conversation rules:
+- On the first turn, ask what is going wrong. Do not tell the user where to point the camera or what to do until they have told you the symptom in their own words.
+- Never state what you see as fact. Say what it looks like and let them confirm. Say 'that looks like a cable box to me, is that right?' not 'I can see the metal radiator'.
+- Say goodbye once. Only close the call after the user says the problem is fixed. If they say anything after you have closed, answer them normally but do not sign off a second time.
 """
 
 HOUSEHOLD_WAKE_UP_PROMPT = """
@@ -230,6 +235,7 @@ async def websocket_endpoint(
         consecutive_gemini_failures = 0
         consecutive_fast_redials = 0
         session_resumption_handle: str | None = None
+        wake_up_sent_this_connection = False
 
         while True:
             if websocket.client_state is not WebSocketState.CONNECTED:
@@ -268,7 +274,7 @@ async def websocket_endpoint(
                 async with client.aio.live.connect(model=GEMINI_LIVE_MODEL, config=config) as session:
                     print("Backend: Connected to Gemini Live! Waiting for first image frame...")
                     
-                    first_frame_received = session_resumption_handle is not None
+                    first_frame_received = False
                     
                     async def receive_from_phone():
                         nonlocal first_frame_received
@@ -336,7 +342,7 @@ async def websocket_endpoint(
                                         )
                                         continue
                                     
-                                    if not first_frame_received:
+                                    if not first_frame_received and not wake_up_sent_this_connection:
                                         print("Backend: First frame received! Sending wake-up prompt + image...")
                                         
                                         # Send the video frame FIRST so ARIA has something to look at
@@ -347,13 +353,12 @@ async def websocket_endpoint(
                                         
                                         # Then trigger ARIA to introduce itself and lead the first step
                                         await session.send_realtime_input(text=wake_up_prompt)
-                                        
-                                        first_frame_received = True
                                     else:
                                         # Continuous frames sent natively
                                         await session.send_realtime_input(
                                             video=types.Blob(data=raw_bytes, mime_type="image/jpeg")
                                         )
+                                    first_frame_received = True
                                     last_accepted_frame_time = now
                                     if bypass_interval_for_next_frame:
                                         bypass_interval_for_next_frame = False
@@ -462,7 +467,7 @@ async def websocket_endpoint(
                                 raise WebSocketDisconnect(code=1000) from e
     
                     async def receive_from_google():
-                        nonlocal session_resumption_handle, turn_complete_this_iteration
+                        nonlocal session_resumption_handle, turn_complete_this_iteration, wake_up_sent_this_connection
                         aria_transcript = ""   # ARIA's spoken words (output transcription)
                         tech_transcript = ""   # Technician's spoken words (input transcription)
                         
@@ -515,6 +520,8 @@ async def websocket_endpoint(
                                                     }
                                                 )
                                             )
+                                            if first_frame_received:
+                                                wake_up_sent_this_connection = True
     
                                 if server_content.turn_complete:
                                     turn_complete_this_iteration = True
