@@ -193,7 +193,6 @@ async def websocket_endpoint(
     token: str | None = Query(None),
     job_id: str | None = Query(None),
     client_id: str | None = Query(None),
-    job_type: str = Query("Setup"),
 ):
     if not token or not job_id:
         await websocket.close(code=1008)
