@@ -2,10 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ChoiceButtons } from "@/src/components/choice-buttons";
-import { FaultReportCard, SavedReports } from "@/src/components/fault-report";
+import { FaultReportCard, SavedReports, useSavedReports } from "@/src/components/fault-report";
 import { phoneReportsMobileData, runChecks } from "@/src/utils/checks";
 import type { CheckName } from "@/src/utils/checks";
-import { deleteReport, saveReport } from "@/src/utils/report";
+import { deleteReport, formatDateTime, saveReport } from "@/src/utils/report";
 import type { FaultReport } from "@/src/utils/report";
 import {
   CHECK_LABEL,
@@ -18,7 +18,8 @@ import {
 } from "@/src/utils/verdict";
 import type { CheckResults, Light, NearRouter, Network } from "@/src/utils/verdict";
 
-type Step = "start" | "testing" | "results";
+// "latest" shows the newest report, or the question when there isn't one yet.
+type Step = "latest" | "question" | "testing";
 type Progress = Partial<Record<CheckName, "running" | "done">>;
 
 const NETWORK_OPTIONS: { value: Network; label: string }[] = [
@@ -74,10 +75,12 @@ function ResultRows({ network, checks }: { network: Network; checks: CheckResult
 }
 
 export default function HomePage() {
-  const [step, setStep] = useState<Step>("start");
+  const [step, setStep] = useState<Step>("latest");
   const [network, setNetwork] = useState<Network | null>(null);
   const [progress, setProgress] = useState<Progress>({});
-  const [report, setReport] = useState<FaultReport | null>(null);
+  const [needsAnswer, setNeedsAnswer] = useState(false);
+  // The newest report is the result on screen, so it survives closing the page.
+  const report = useSavedReports().at(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const isFirstRender = useRef(true);
 
@@ -91,8 +94,13 @@ export default function HomePage() {
     headingRef.current?.focus();
   }, [step]);
 
-  const start = async (chosen: Network) => {
+  const chooseNetwork = (chosen: Network) => {
     setNetwork(chosen);
+    setNeedsAnswer(false);
+  };
+
+  const start = async (chosen: Network) => {
+    chooseNetwork(chosen);
     let confirmed = chosen;
     let checks: CheckResults | null = null;
     // On mobile data the tests would describe the wrong network.
@@ -115,16 +123,12 @@ export default function HomePage() {
       startedWhen: null,
       restarted: null,
     };
-    setReport(finished);
     saveReport(finished);
-    setStep("results");
+    setStep("latest");
   };
 
   const updateReport = (change: Partial<FaultReport>) => {
-    if (!report) return;
-    const updated = { ...report, ...change };
-    setReport(updated);
-    saveReport(updated);
+    if (report) saveReport({ ...report, ...change });
   };
 
   const verdict = report && VERDICT_TEXT[getVerdict(report)];
@@ -137,7 +141,7 @@ export default function HomePage() {
   return (
     <main className="min-h-dvh bg-gray-50 px-4 py-8 font-sans text-base text-gray-900">
       <div className="mx-auto max-w-md space-y-4">
-        {step === "start" && (
+        {(step === "question" || (step === "latest" && !report)) && (
           <>
             <section className="rounded-3xl bg-white p-5 shadow-sm">
               <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold outline-none">
@@ -151,16 +155,16 @@ export default function HomePage() {
                 hint="Look for the wifi symbol at the top of your phone."
                 options={NETWORK_OPTIONS}
                 selected={network}
-                onSelect={setNetwork}
+                onSelect={chooseNetwork}
                 columns={1}
+                reminder={needsAnswer ? "Please pick one first." : undefined}
               />
               <button
                 type="button"
-                onClick={() => network && start(network)}
-                disabled={!network}
-                className="mt-6 min-h-14 w-full touch-manipulation rounded-xl bg-indigo-600 px-4 text-lg font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-gray-300 disabled:text-gray-600"
+                onClick={() => (network ? start(network) : setNeedsAnswer(true))}
+                className="mt-6 min-h-14 w-full touch-manipulation rounded-xl bg-black px-4 text-lg font-semibold text-white hover:bg-gray-800"
               >
-                Start
+                Check my wifi
               </button>
               {network !== "mobile-data" && (
                 <p className="mt-3 text-sm text-gray-600">The speed test downloads about 3MB.</p>
@@ -194,7 +198,7 @@ export default function HomePage() {
           </section>
         )}
 
-        {step === "results" && report && verdict && (
+        {step === "latest" && report && verdict && (
           <>
             <section className="rounded-3xl bg-white p-5 shadow-sm">
               <div aria-live="polite">
@@ -203,6 +207,7 @@ export default function HomePage() {
                 </h1>
                 <p className="mt-3 text-gray-700">{verdict.next}</p>
               </div>
+              <p className="mt-3 text-gray-600">Tested {formatDateTime(new Date(report.testedAt))}</p>
               <ResultRows network={report.network} checks={report.checks} />
               <div className="mt-6 space-y-6">
                 {report.network === "unconfirmed" && (
@@ -234,19 +239,19 @@ export default function HomePage() {
               </div>
               <button
                 type="button"
-                onClick={() => setStep("start")}
+                onClick={() => setStep("question")}
                 className="mt-6 min-h-12 w-full touch-manipulation rounded-xl border border-indigo-600 px-4 font-semibold text-indigo-700 hover:bg-indigo-50"
               >
                 Test again
               </button>
             </section>
             <FaultReportCard
+              key={report.id}
               report={report}
               onChange={updateReport}
               onDelete={() => {
                 deleteReport(report.id);
-                setReport(null);
-                setStep("start");
+                setStep("question");
               }}
             />
             <SavedReports hideId={report.id} />

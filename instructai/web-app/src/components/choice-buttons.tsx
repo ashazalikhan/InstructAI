@@ -5,6 +5,8 @@ type ChoiceButtonsProps<Value extends string> = {
   selected: Value | null;
   onSelect: (value: Value) => void;
   columns?: 1 | 2;
+  // Shown when the person moves on without answering.
+  reminder?: string;
 };
 
 export function ChoiceButtons<Value extends string>({
@@ -14,11 +16,15 @@ export function ChoiceButtons<Value extends string>({
   selected,
   onSelect,
   columns = 2,
+  reminder,
 }: ChoiceButtonsProps<Value>) {
   return (
-    <fieldset>
+    <fieldset className={reminder ? "-m-3 rounded-2xl p-3 outline-3 outline-gray-900" : undefined}>
       <legend className="text-lg font-semibold text-gray-900">{question}</legend>
       {hint && <p className="mt-1 text-gray-600">{hint}</p>}
+      <p role="alert" className="font-semibold text-gray-900">
+        {reminder}
+      </p>
       <div className={`mt-3 grid gap-2 ${columns === 1 ? "grid-cols-1" : "grid-cols-2"}`}>
         {options.map(({ value, label }) => {
           const isSelected = value === selected;

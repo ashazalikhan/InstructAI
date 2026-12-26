@@ -25,6 +25,44 @@ const RESTARTED_OPTIONS: { value: Restarted; label: string }[] = [
   { value: "not-yet", label: "Not yet" },
 ];
 
+function DeleteReport({ onDelete }: { onDelete: () => void }) {
+  const [isAsking, setIsAsking] = useState(false);
+
+  if (!isAsking) {
+    return (
+      <button
+        type="button"
+        onClick={() => setIsAsking(true)}
+        className="min-h-12 touch-manipulation text-gray-600 underline underline-offset-4"
+      >
+        Delete this report
+      </button>
+    );
+  }
+  return (
+    <div role="group" aria-label="Delete this report?">
+      <p className="font-medium text-gray-900">Delete this report? You can&apos;t get it back.</p>
+      <div className="mt-2 flex gap-2">
+        <button
+          type="button"
+          autoFocus
+          onClick={() => setIsAsking(false)}
+          className="min-h-12 flex-1 touch-manipulation rounded-xl border border-gray-300 bg-white px-4 font-medium text-gray-900"
+        >
+          Keep it
+        </button>
+        <button
+          type="button"
+          onClick={onDelete}
+          className="min-h-12 flex-1 touch-manipulation rounded-xl border border-gray-300 bg-white px-4 font-medium text-gray-900"
+        >
+          Yes, delete
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function ReportText({ report, onDelete }: { report: FaultReport; onDelete: () => void }) {
   const textRef = useRef<HTMLTextAreaElement>(null);
   const labelId = useId();
@@ -64,18 +102,12 @@ function ReportText({ report, onDelete }: { report: FaultReport; onDelete: () =>
         >
           {copyState === "copied" ? "Copied" : "Copy report"}
         </button>
-        <button
-          type="button"
-          onClick={onDelete}
-          className="min-h-12 touch-manipulation rounded-xl border border-gray-300 bg-white px-4 font-medium text-red-700 hover:bg-red-50"
-        >
-          Delete
-        </button>
       </div>
       <p role="status" className="mt-2 text-gray-600">
         {copyState === "copied" && "Now paste it into WhatsApp and fill in the blanks."}
         {copyState === "blocked" && "Your browser blocked copying. The text is selected, so copy it by hand."}
       </p>
+      <DeleteReport onDelete={onDelete} />
     </div>
   );
 }
@@ -110,8 +142,12 @@ export function FaultReportCard({ report, onChange, onDelete }: FaultReportCardP
   );
 }
 
+export function useSavedReports(): FaultReport[] {
+  return useSyncExternalStore(subscribeToReports, getSavedReports, getServerReports);
+}
+
 export function SavedReports({ hideId }: { hideId?: string }) {
-  const saved = useSyncExternalStore(subscribeToReports, getSavedReports, getServerReports);
+  const saved = useSavedReports();
   const reports = saved.filter(({ id }) => id !== hideId);
   if (!reports.length) return null;
 
