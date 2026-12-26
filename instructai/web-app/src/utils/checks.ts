@@ -1,0 +1,164 @@
+// The four tests. They run in the browser because only the user's phone is on
+// their network. Nothing here decides what the results mean: see verdict.ts.
+
+import type { CheckResult, CheckResults, RouterResult, SpeedBand } from "./verdict";
+
+export type CheckName = keyof CheckResults;
+export type CheckProgress = (name: CheckName, state: "running" | "done") => void;
+
+const REACH_TIMEOUT_MS = 6000;
+const ROUTER_TIMEOUT_MS = 2000;
+// Chrome asks for permission first, so allow time to read and answer the prompt.
+const ROUTER_PROMPT_TIMEOUT_MS = 20000;
+const SPEED_TIMEOUT_MS = 8000;
+const SPEED_RUNS = 3;
+// Too little data to call a cut-off download a measurement.
+const MIN_SPEED_BYTES = 50_000;
+
+// Reached by number, so these work even when DNS is broken.
+const INTERNET_URLS = ["https://1.1.1.1/cdn-cgi/trace", "https://8.8.8.8/"];
+const ROUTER_URLS = ["http://192.168.1.1/", "http://192.168.0.1/"];
+const SPEED_URL = "/speed-test.bin";
+
+function randomId(): string {
+  return Math.random().toString(36).slice(2, 12);
+}
+
+// Resolves if anything answers. We can't read the reply, and don't need to.
+async function knock(url: string, timeoutMs: number): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    await fetch(url, { mode: "no-cors", cache: "no-store", signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function anyAnswers(urls: string[], timeoutMs: number): Promise<boolean> {
+  try {
+    await Promise.any(urls.map((url) => knock(url, timeoutMs)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A new made-up name every time, so the phone can't answer from memory.
+// Vercel answers any *.vercel.app name, even ones that don't exist.
+function nameLookupWorks(): Promise<boolean> {
+  return anyAnswers([`https://check-${randomId()}.vercel.app/`], REACH_TIMEOUT_MS);
+}
+
+async function routerTimeout(): Promise<number> {
+  for (const name of ["local-network", "local-network-access"]) {
+    try {
+      const status = await navigator.permissions.query({ name: name as PermissionName });
+      return status.state === "prompt" ? ROUTER_PROMPT_TIMEOUT_MS : ROUTER_TIMEOUT_MS;
+    } catch {
+      // This browser doesn't know that permission name.
+    }
+  }
+  return ROUTER_TIMEOUT_MS;
+}
+
+async function checkRouter(): Promise<RouterResult> {
+  const answered = await anyAnswers(ROUTER_URLS, await routerTimeout());
+  return answered ? "answered" : "couldnt-test";
+}
+
+// Megabits per second for one download, or null if it couldn't be measured.
+async function measureDownload(): Promise<number | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SPEED_TIMEOUT_MS);
+  let bytes = 0;
+  let startedAt = 0;
+  try {
+    const response = await fetch(`${SPEED_URL}?r=${randomId()}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!response.ok || !response.body) return null;
+    startedAt = performance.now();
+    const reader = response.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+    }
+  } catch {
+    // A slow line can run out of time. What did arrive still tells us the speed.
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!startedAt || bytes < MIN_SPEED_BYTES) return null;
+  const seconds = Math.max(performance.now() - startedAt, 1) / 1000;
+  return (bytes * 8) / 1_000_000 / seconds;
+}
+
+export function toSpeedBand(mbps: number): SpeedBand {
+  if (mbps < 2) return "under-2";
+  if (mbps < 10) return "2-10";
+  if (mbps < 30) return "10-30";
+  return "30-plus";
+}
+
+export function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+// A 1MB file is too small for an exact number, so only the band is reported.
+async function checkSpeed(): Promise<SpeedBand> {
+  const speeds: number[] = [];
+  for (let run = 0; run < SPEED_RUNS; run++) {
+    const mbps = await measureDownload();
+    if (mbps !== null) speeds.push(mbps);
+  }
+  return speeds.length ? toSpeedBand(median(speeds)) : "couldnt-test";
+}
+
+export async function runChecks(onProgress: CheckProgress = () => {}): Promise<CheckResults> {
+  // A locked phone or a switched app pauses the page, which looks like a fault.
+  let interrupted = document.visibilityState === "hidden";
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") interrupted = true;
+  };
+  document.addEventListener("visibilitychange", onVisibility);
+
+  try {
+    onProgress("internet", "running");
+    onProgress("dns", "running");
+    const [byNumber, firstLookup] = await Promise.all([
+      anyAnswers(INTERNET_URLS, REACH_TIMEOUT_MS),
+      nameLookupWorks(),
+    ]);
+    // Look up a second name before calling DNS broken.
+    const byName = firstLookup || (byNumber && (await nameLookupWorks()));
+    // Reaching a site by name proves the internet works too.
+    const online = byNumber || byName;
+    const failed: CheckResult = interrupted ? "couldnt-test" : "failed";
+    const internet: CheckResult = online ? "passed" : failed;
+    // With no internet there is nothing to look names up with.
+    const dns: CheckResult = byName ? "passed" : online ? failed : "couldnt-test";
+    onProgress("internet", "done");
+    onProgress("dns", "done");
+
+    if (!online) {
+      onProgress("speed", "done");
+      onProgress("router", "running");
+      const router = await checkRouter();
+      onProgress("router", "done");
+      return { internet, dns, speed: "couldnt-test", router };
+    }
+
+    onProgress("router", "done");
+    onProgress("speed", "running");
+    const measured = await checkSpeed();
+    onProgress("speed", "done");
+    return { internet, dns, speed: interrupted ? "couldnt-test" : measured, router: "not-needed" };
+  } finally {
+    document.removeEventListener("visibilitychange", onVisibility);
+  }
+}
