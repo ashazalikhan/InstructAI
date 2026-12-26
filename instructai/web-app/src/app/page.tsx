@@ -1,254 +1,258 @@
 "use client";
 
-import { useState, useEffect } from 'react'
-import { useRouter } from 'next/navigation'
-import { createClient } from '../utils/supabase/client'
+import { useEffect, useRef, useState } from "react";
+import { ChoiceButtons } from "@/src/components/choice-buttons";
+import { FaultReportCard, SavedReports } from "@/src/components/fault-report";
+import { phoneReportsMobileData, runChecks } from "@/src/utils/checks";
+import type { CheckName } from "@/src/utils/checks";
+import { deleteReport, saveReport } from "@/src/utils/report";
+import type { FaultReport } from "@/src/utils/report";
+import {
+  CHECK_LABEL,
+  getVerdict,
+  isSlow,
+  NETWORK_LABEL,
+  ROUTER_LABEL,
+  SPEED_LABEL,
+  VERDICT_TEXT,
+} from "@/src/utils/verdict";
+import type { CheckResults, Light, NearRouter, Network } from "@/src/utils/verdict";
 
-export default function LoginPage() {
-  const [isLogin, setIsLogin] = useState(true)
-  const [firstName, setFirstName] = useState('')
-  const [lastName, setLastName] = useState('')
-  const [email, setEmail] = useState('')
-  const [phone, setPhone] = useState('')
-  const [password, setPassword] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [errorMsg, setErrorMsg] = useState('')
-  const router = useRouter()
-  const supabase = createClient()
+type Step = "start" | "testing" | "results";
+type Progress = Partial<Record<CheckName, "running" | "done">>;
 
+const NETWORK_OPTIONS: { value: Network; label: string }[] = [
+  { value: "home-wifi", label: "Yes, I'm on my home wifi" },
+  { value: "mobile-data", label: "No, I'm on mobile data" },
+  { value: "unconfirmed", label: "Not sure" },
+];
+
+const LIGHT_OPTIONS: { value: Light; label: string }[] = [
+  { value: "red", label: "Red" },
+  { value: "green", label: "Green" },
+  { value: "off", label: "Off" },
+  { value: "cant-tell", label: "Can't tell" },
+];
+
+const NEAR_OPTIONS: { value: NearRouter; label: string }[] = [
+  { value: "yes", label: "Yes" },
+  { value: "no", label: "No" },
+];
+
+const WIFI_SYMBOL_OPTIONS: { value: "yes" | "no"; label: string }[] = [
+  { value: "yes", label: "Yes, test again" },
+  { value: "no", label: "No" },
+];
+
+const TESTING_ROWS: { name: CheckName; label: string }[] = [
+  { name: "internet", label: "Reaching the internet" },
+  { name: "dns", label: "Finding a website by name" },
+  { name: "speed", label: "Measuring the speed" },
+];
+
+function ResultRows({ network, checks }: { network: Network; checks: CheckResults | null }) {
+  const offline = checks?.internet === "failed";
+  const rows = [["Phone was on", NETWORK_LABEL[network]]];
+  if (checks) {
+    rows.push(
+      ["Internet", CHECK_LABEL[checks.internet]],
+      ["Website names (DNS)", offline ? "not tested" : CHECK_LABEL[checks.dns]],
+      ["Speed", offline ? "not tested" : SPEED_LABEL[checks.speed]],
+    );
+    if (checks.router !== "not-needed") rows.push(["Router", ROUTER_LABEL[checks.router]]);
+  }
+  return (
+    <dl className="mt-5 divide-y divide-gray-200 border-t border-gray-200">
+      {rows.map(([label, value]) => (
+        <div key={label} className="flex justify-between gap-4 py-2.5">
+          <dt className="text-gray-600">{label}</dt>
+          <dd className="text-right font-medium text-gray-900">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export default function HomePage() {
+  const [step, setStep] = useState<Step>("start");
+  const [network, setNetwork] = useState<Network | null>(null);
+  const [progress, setProgress] = useState<Progress>({});
+  const [report, setReport] = useState<FaultReport | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const isFirstRender = useRef(true);
+
+  // Each step replaces the last, so bring the reader back to the top of it.
   useEffect(() => {
-    const checkSession = async () => {
-      const { data: { session } } = await supabase.auth.getSession()
-      if (session) {
-        router.push('/tech/queue')
-      }
+    if (isFirstRender.current) {
+      isFirstRender.current = false;
+      return;
     }
-    checkSession()
-  }, [router, supabase])
+    window.scrollTo(0, 0);
+    headingRef.current?.focus();
+  }, [step]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setLoading(true)
-    setErrorMsg('')
-
-    try {
-      if (isLogin) {
-        const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-          email,
-          password
-        })
-        
-        if (authError) {
-          console.error(authError.message)
-          setErrorMsg('Incorrect email or password.')
-          return
-        }
-        
-        if (authData.user) {
-          const { data: profile, error: profileError } = await supabase
-            .from('profiles')
-            .select('role')
-            .eq('id', authData.user.id)
-            .single()
-            
-          if (profileError && profileError.code !== 'PGRST116') {
-            console.error(profileError.message)
-            setErrorMsg('Something went wrong. Please try again.')
-            return
-          }
-          
-          if (profile?.role === 'admin') {
-            router.push('/admin/dashboard')
-          } else {
-            router.push('/tech/queue')
-          }
-        } else {
-          router.push('/tech/queue')
-        }
-      } else {
-        const { data, error: signUpError } = await supabase.auth.signUp({
-          email,
-          password,
-          phone
-        })
-        
-        if (signUpError) {
-          console.error(signUpError.message)
-          setErrorMsg('Something went wrong. Please try again.')
-          return
-        }
-        
-        if (data.user) {
-          const { error: insertError } = await supabase
-            .from('profiles')
-            .update({ first_name: firstName, last_name: lastName, phone })
-            .eq('id', data.user.id)
-
-          if (insertError) {
-            console.error(insertError.message)
-            setErrorMsg('Something went wrong. Please try again.')
-            return
-          }
-        }
-
-        router.push('/tech/queue')
-      }
-    } catch (error) {
-      console.error(error instanceof Error ? error.message : 'Authentication error')
-      setErrorMsg('Something went wrong. Please try again.')
-    } finally {
-      setLoading(false)
+  const start = async (chosen: Network) => {
+    setNetwork(chosen);
+    let confirmed = chosen;
+    let checks: CheckResults | null = null;
+    // On mobile data the tests would describe the wrong network.
+    if (chosen !== "mobile-data") {
+      let onMobileData = phoneReportsMobileData();
+      setProgress({});
+      setStep("testing");
+      checks = await runChecks((name, state) => setProgress((current) => ({ ...current, [name]: state })));
+      // Phones can switch networks by themselves, so look again at the end.
+      onMobileData ||= phoneReportsMobileData();
+      if (onMobileData) confirmed = "unconfirmed";
     }
-  }
+    const finished: FaultReport = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      testedAt: new Date().toISOString(),
+      network: confirmed,
+      checks,
+      light: "cant-tell",
+      nearRouter: "unanswered",
+      startedWhen: null,
+      restarted: null,
+    };
+    setReport(finished);
+    saveReport(finished);
+    setStep("results");
+  };
 
-  const toggleMode = () => {
-    setIsLogin(!isLogin)
-    setErrorMsg('')
-  }
+  const updateReport = (change: Partial<FaultReport>) => {
+    if (!report) return;
+    const updated = { ...report, ...change };
+    setReport(updated);
+    saveReport(updated);
+  };
+
+  const verdict = report && VERDICT_TEXT[getVerdict(report)];
+  const asksIfNearRouter =
+    report?.network === "home-wifi" &&
+    report.checks?.internet === "passed" &&
+    report.checks.dns !== "failed" &&
+    isSlow(report.checks.speed);
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gray-50 p-6 font-sans">
-      <div className="w-full max-w-sm p-8 space-y-8 bg-white rounded-[40px] shadow-xl relative">
-        
-        <div className="flex flex-col items-center justify-center text-center">
-          <div className="w-20 h-20 bg-indigo-50 rounded-3xl flex items-center justify-center text-indigo-600 mb-6 shadow-sm">
-            <svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 18h.01"/><path d="M10 18h.01"/><path d="M16 18h.01"/><path d="M12 14v-4"/><path d="M8.5 7.5a4.99 4.99 0 0 1 7 0"/><path d="M6 4.5a8.99 8.99 0 0 1 12 0"/></svg>
-          </div>
-          <h2 className="text-3xl font-bold text-gray-900 tracking-tight text-center">{isLogin ? 'Welcome' : 'Create Account'}</h2>
-          <p className="text-gray-500 font-medium mt-2 text-center">
-            {isLogin ? 'Enter your login credentials' : 'Sign up for a new account'}
-          </p>
-        </div>
-
-        {errorMsg && (
-          <div className="text-red-600 text-sm font-medium text-center bg-red-50 p-3 rounded-2xl">
-            {errorMsg}
-          </div>
+    <main className="min-h-dvh bg-gray-50 px-4 py-8 font-sans text-base text-gray-900">
+      <div className="mx-auto max-w-md space-y-4">
+        {step === "start" && (
+          <>
+            <section className="rounded-3xl bg-white p-5 shadow-sm">
+              <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold outline-none">
+                Is it your wifi or your provider?
+              </h1>
+              <p className="mb-6 mt-2 text-gray-600">
+                Test your home internet from this phone. It usually takes under a minute.
+              </p>
+              <ChoiceButtons
+                question="Are you on your home wifi?"
+                hint="Look for the wifi symbol at the top of your phone."
+                options={NETWORK_OPTIONS}
+                selected={network}
+                onSelect={setNetwork}
+                columns={1}
+              />
+              <button
+                type="button"
+                onClick={() => network && start(network)}
+                disabled={!network}
+                className="mt-6 min-h-14 w-full touch-manipulation rounded-xl bg-indigo-600 px-4 text-lg font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-gray-300 disabled:text-gray-600"
+              >
+                Start
+              </button>
+              {network !== "mobile-data" && (
+                <p className="mt-3 text-sm text-gray-600">The speed test downloads about 3MB.</p>
+              )}
+            </section>
+            <SavedReports />
+          </>
         )}
 
-        <form className="space-y-5" onSubmit={handleSubmit}>
-          {isLogin ? (
-            <>
-              <div>
-                <input
-                  id="login-email"
-                  name="login-email"
-                  type="email"
-                  required
-                  autoComplete="username"
-                  className="w-full px-4 py-4 bg-gray-100 rounded-2xl text-gray-900 placeholder-gray-400 text-center font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="Email address"
-                />
-              </div>
-              <div>
-                <input
-                  id="login-password"
-                  name="login-password"
-                  type="password"
-                  required
-                  autoComplete="current-password"
-                  className="w-full px-4 py-4 bg-gray-100 rounded-2xl text-gray-900 placeholder-gray-400 text-center font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Password"
-                />
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="flex gap-4">
-                <input
-                  id="register-firstName"
-                  name="register-firstName"
-                  type="text"
-                  required
-                  autoComplete="given-name"
-                  className="w-full px-4 py-4 bg-gray-100 rounded-2xl text-gray-900 placeholder-gray-400 text-center font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
-                  value={firstName}
-                  onChange={(e) => setFirstName(e.target.value)}
-                  placeholder="First Name"
-                />
-                <input
-                  id="register-lastName"
-                  name="register-lastName"
-                  type="text"
-                  required
-                  autoComplete="family-name"
-                  className="w-full px-4 py-4 bg-gray-100 rounded-2xl text-gray-900 placeholder-gray-400 text-center font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
-                  value={lastName}
-                  onChange={(e) => setLastName(e.target.value)}
-                  placeholder="Last Name"
-                />
-              </div>
+        {step === "testing" && (
+          <section className="rounded-3xl bg-white p-5 shadow-sm">
+            <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold outline-none">
+              Testing your internet
+            </h1>
+            <p className="mt-2 text-gray-600">Keep this page open and the screen on.</p>
+            <ul className="mt-5 space-y-4" aria-live="polite">
+              {TESTING_ROWS.map(({ name, label }) => (
+                <li key={name} className="flex justify-between gap-4">
+                  <span>{label}</span>
+                  <span className={progress[name] === "running" ? "font-medium text-indigo-700" : "text-gray-600"}>
+                    {progress[name] === "done" ? "Done" : progress[name] === "running" ? "Testing" : "Waiting"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {progress.router === "running" && (
+              <p className="mt-5 rounded-xl bg-indigo-50 p-3 text-indigo-900">
+                Trying to reach your router. If your browser asks to connect to devices on your local network, tap Allow.
+              </p>
+            )}
+          </section>
+        )}
 
-              <div>
-                <input
-                  id="register-email"
-                  name="register-email"
-                  type="email"
-                  required
-                  autoComplete="username"
-                  className="w-full px-4 py-4 bg-gray-100 rounded-2xl text-gray-900 placeholder-gray-400 text-center font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="Email address"
-                />
+        {step === "results" && report && verdict && (
+          <>
+            <section className="rounded-3xl bg-white p-5 shadow-sm">
+              <div aria-live="polite">
+                <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold leading-8 outline-none">
+                  {verdict.headline}
+                </h1>
+                <p className="mt-3 text-gray-700">{verdict.next}</p>
               </div>
-              
-              <div>
-                <input
-                  id="register-phone"
-                  name="register-phone"
-                  type="tel"
-                  required
-                  autoComplete="tel"
-                  className="w-full px-4 py-4 bg-gray-100 rounded-2xl text-gray-900 placeholder-gray-400 text-center font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="Phone number"
+              <ResultRows network={report.network} checks={report.checks} />
+              <div className="mt-6 space-y-6">
+                {report.network === "unconfirmed" && (
+                  <ChoiceButtons
+                    question="Can you see the wifi symbol at the top of your phone?"
+                    options={WIFI_SYMBOL_OPTIONS}
+                    selected={null}
+                    onSelect={(answer) =>
+                      answer === "yes"
+                        ? start("home-wifi")
+                        : updateReport({ network: "mobile-data", checks: null })
+                    }
+                  />
+                )}
+                <ChoiceButtons
+                  question="Is any light on your router red?"
+                  options={LIGHT_OPTIONS}
+                  selected={report.light}
+                  onSelect={(light) => updateReport({ light })}
                 />
+                {asksIfNearRouter && (
+                  <ChoiceButtons
+                    question="Are you next to the router?"
+                    options={NEAR_OPTIONS}
+                    selected={report.nearRouter}
+                    onSelect={(nearRouter) => updateReport({ nearRouter })}
+                  />
+                )}
               </div>
-
-              <div>
-                <input
-                  id="register-password"
-                  name="register-password"
-                  type="password"
-                  required
-                  autoComplete="new-password"
-                  className="w-full px-4 py-4 bg-gray-100 rounded-2xl text-gray-900 placeholder-gray-400 text-center font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Password"
-                />
-              </div>
-            </>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className={`touch-manipulation w-full py-4 text-white font-bold rounded-full transition-all active:scale-95 shadow-lg ${
-              loading ? 'bg-indigo-400 shadow-none' : 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200'
-            }`}
-          >
-            {loading ? (isLogin ? 'Authenticating...' : 'Registering...') : (isLogin ? 'Sign In' : 'Register')}
-          </button>
-        </form>
-
-        <div className="text-center mt-6">
-          <button
-            type="button"
-            onClick={toggleMode}
-            className="text-sm text-indigo-600 font-bold hover:text-indigo-700 transition-colors bg-transparent border-none p-2 touch-manipulation"
-          >
-            {isLogin ? 'Need an account? Register here' : 'Already have an account? Login here'}
-          </button>
-        </div>
-
+              <button
+                type="button"
+                onClick={() => setStep("start")}
+                className="mt-6 min-h-12 w-full touch-manipulation rounded-xl border border-indigo-600 px-4 font-semibold text-indigo-700 hover:bg-indigo-50"
+              >
+                Test again
+              </button>
+            </section>
+            <FaultReportCard
+              report={report}
+              onChange={updateReport}
+              onDelete={() => {
+                deleteReport(report.id);
+                setReport(null);
+                setStep("start");
+              }}
+            />
+            <SavedReports hideId={report.id} />
+          </>
+        )}
       </div>
-    </div>
-  )
+    </main>
+  );
 }

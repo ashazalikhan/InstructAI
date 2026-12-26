@@ -116,7 +116,7 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
       const { data: sessionData } = await supabase.auth.getSession();
       const accessToken = sessionData.session?.access_token;
       if (!accessToken) {
-        router.push('/');
+        router.push('/tech');
         return;
       }
 
@@ -269,7 +269,7 @@ export default function TechnicianWorkspace({ params }: { params: Promise<{ jobI
         if (intervalIdRef.current) clearInterval(intervalIdRef.current);
         if (event.code === 1008) {
           alert("Session expired. Please sign in again.");
-          router.push("/");
+          router.push("/tech");
         } else if (event.code !== 1000) {
           setConnectionError("Could not connect to ARIA. Tap retry.");
           setIsCameraStarted(false);
