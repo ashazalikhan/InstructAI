@@ -153,6 +153,10 @@ RESULTS = {
         "It is slow even next to the router, so weak wifi probably is not the cause.",
         "Ask how many devices are in use and pause any big downloads. Ask what speed they pay for. If it is much slower than that, ask them to send the report to their provider.",
     ),
+    "weak-wifi": (
+        "It is fast next to their router but slow further away. Their wifi is not reaching them well.",
+        "Look at where the router is. Help them move it into the open, up high, away from metal and the microwave. Then ask them to test again after the call.",
+    ),
     "no-fault": (
         "No problem was found. Their home internet is working right now.",
         "Ask which device or app has trouble. For one device, help it forget the wifi and join again. If it comes and goes, ask them to test again when it happens.",

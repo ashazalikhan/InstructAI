@@ -28,6 +28,8 @@ export type VerdictInput = {
   checks: CheckResults | null;
   light: Light;
   nearRouter: NearRouter;
+  // True when the test just before this one was slow and away from the router.
+  wasSlowAway?: boolean;
 };
 
 export type VerdictCode =
@@ -41,6 +43,7 @@ export type VerdictCode =
   | "slow"
   | "slow-move-closer"
   | "slow-line"
+  | "weak-wifi"
   | "no-fault";
 
 export const NETWORK_LABEL: Record<Network, string> = {
@@ -73,7 +76,7 @@ export function isSlow(speed: SpeedBand): boolean {
   return speed === "under-2" || speed === "2-10";
 }
 
-export function getVerdict({ network, checks, light, nearRouter }: VerdictInput): VerdictCode {
+export function getVerdict({ network, checks, light, nearRouter, wasSlowAway }: VerdictInput): VerdictCode {
   // On mobile data the tests would describe the wrong network, so only a red
   // light can say anything about the home line.
   if (network === "mobile-data") {
@@ -99,6 +102,9 @@ export function getVerdict({ network, checks, light, nearRouter }: VerdictInput)
     if (nearRouter === "no") return "slow-move-closer";
     return "slow";
   }
+
+  // Slow away from the router, then fast beside it: the line is fine, the wifi is weak.
+  if (wasSlowAway && nearRouter === "yes") return "weak-wifi";
 
   return "no-fault";
 }
@@ -147,6 +153,10 @@ export const VERDICT_TEXT: Record<VerdictCode, VerdictText> = {
   "slow-line": {
     headline: "It's slow even next to your router, so weak wifi probably isn't the cause.",
     next: "Compare it with the speed you pay for. If it's much slower, send your provider the report.",
+  },
+  "weak-wifi": {
+    headline: "It's fast next to your router but slow further away. Your wifi isn't reaching you well.",
+    next: "Move your router into the open, up high, away from metal and the microwave. Then test again.",
   },
   "no-fault": {
     headline: "I found no problem right now. Your home internet is working.",

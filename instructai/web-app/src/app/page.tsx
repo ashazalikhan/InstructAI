@@ -9,7 +9,7 @@ import { PillButton } from "@/src/components/pill-button";
 import { RouterDrawing } from "@/src/components/router-drawing";
 import { phoneReportsMobileData, runChecks } from "@/src/utils/checks";
 import type { CheckName } from "@/src/utils/checks";
-import { deleteReport, formatDateTime, saveReport } from "@/src/utils/report";
+import { deleteReport, formatDateTime, newReport, saveReport } from "@/src/utils/report";
 import type { FaultReport } from "@/src/utils/report";
 import { getVerdict, isSlow, VERDICT_TEXT } from "@/src/utils/verdict";
 import type { CheckResults, Light, NearRouter, Network } from "@/src/utils/verdict";
@@ -97,17 +97,7 @@ export default function HomePage() {
       onMobileData ||= phoneReportsMobileData();
       if (onMobileData) confirmed = "unconfirmed";
     }
-    const finished: FaultReport = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      testedAt: new Date().toISOString(),
-      network: confirmed,
-      checks,
-      light: "cant-tell",
-      nearRouter: "unanswered",
-      startedWhen: null,
-      restarted: null,
-    };
-    saveReport(finished);
+    saveReport(newReport(confirmed, checks, report));
     setStep("latest");
   };
 
@@ -121,7 +111,7 @@ export default function HomePage() {
     report?.network === "home-wifi" &&
     report.checks?.internet === "passed" &&
     report.checks.dns !== "failed" &&
-    isSlow(report.checks.speed);
+    (isSlow(report.checks.speed) || (report.wasSlowAway === true && report.checks.speed !== "couldnt-test"));
 
   if (step === "calling") {
     return (

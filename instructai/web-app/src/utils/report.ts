@@ -9,7 +9,7 @@ import {
   SPEED_LABEL,
   VERDICT_TEXT,
 } from "./verdict";
-import type { CheckResults, Light, VerdictCode, VerdictInput } from "./verdict";
+import type { CheckResults, Light, Network, VerdictCode, VerdictInput } from "./verdict";
 
 export type StartedWhen = "today" | "yesterday" | "2-3-days" | "longer";
 export type Restarted = "no-change" | "not-yet";
@@ -40,11 +40,37 @@ const FAULT_LINE: Record<VerdictCode, string> = {
   slow: "Slow internet",
   "slow-move-closer": "Slow internet away from the router, not yet tested next to it",
   "slow-line": "Slow internet even next to the router",
+  "weak-wifi": "Fast next to the router, slow away from it (weak wifi)",
   "no-fault": "No fault found at the time of this test",
 };
 
 const ASKS_PROVIDER_TO_ACT: VerdictCode[] = ["line-down", "slow-line", "dns-problem"];
 const BLANK = "________";
+
+// Two tests only say something together if they are from the same visit.
+const SAME_VISIT_MS = 60 * 60 * 1000;
+
+export function newReport(
+  network: Network,
+  checks: CheckResults | null,
+  previous: FaultReport | undefined,
+): FaultReport {
+  const now = Date.now();
+  return {
+    id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
+    testedAt: new Date(now).toISOString(),
+    network,
+    checks,
+    light: "cant-tell",
+    nearRouter: "unanswered",
+    wasSlowAway:
+      previous !== undefined &&
+      getVerdict(previous) === "slow-move-closer" &&
+      now - Date.parse(previous.testedAt) < SAME_VISIT_MS,
+    startedWhen: null,
+    restarted: null,
+  };
+}
 
 export function formatDate(date: Date): string {
   return date.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
