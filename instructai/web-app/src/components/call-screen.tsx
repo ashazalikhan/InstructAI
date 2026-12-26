@@ -14,6 +14,14 @@ const ENDED_NOTICE: Record<string, string> = {
 const UNAVAILABLE_NOTICE = "ARIA can't talk right now. Please try again later.";
 // The server sleeps when nobody is using it and can take a minute to wake.
 const CONNECT_TIMEOUT_MS = 75000;
+// The backend ends the call at this point (MAX_CALL_SECONDS in main.py).
+const CALL_SECONDS = 180;
+// Longer replies get smaller type, so the camera stays in view.
+const LONG_REPLY_CHARS = 90;
+
+function formatTimeLeft(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} left`;
+}
 
 type CallScreenProps = {
   verdict?: VerdictCode;
@@ -36,11 +44,9 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
   const [isPaused, setIsPaused] = useState(false);
   const isPausedRef = useRef(isPaused);
 
-  // Conversation transcript + ARIA's current spoken message
-  type ChatMessage = { role: "tech" | "aria"; text: string };
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // What ARIA last said
   const [currentAriaMessage, setCurrentAriaMessage] = useState<string>("");
-  const transcriptEndRef = useRef<HTMLDivElement>(null);
+  const [secondsLeft, setSecondsLeft] = useState(CALL_SECONDS);
 
   // Push-to-talk: mic audio is only streamed while the person holds the button
   const [isHolding, setIsHolding] = useState(false);
@@ -57,10 +63,16 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
     isHoldingRef.current = isHolding;
   }, [isHolding]);
 
-  // Auto-scroll the transcript to the newest message
+  const isOnline = status === 'AI Online';
+
   useEffect(() => {
-    transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    if (!isOnline) return;
+    const endsAt = Date.now() + CALL_SECONDS * 1000;
+    const timer = setInterval(() => {
+      setSecondsLeft(Math.max(0, Math.round((endsAt - Date.now()) / 1000)));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isOnline]);
 
   const OUTPUT_SAMPLE_RATE = 24000;
   const nextPlaybackTimeRef = useRef(0);
@@ -73,9 +85,7 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const intervalIdRef = useRef<NodeJS.Timeout | null>(null);
-  const frameCaptureLockHeldRef = useRef(false);
-  const frameCaptureLockWaitersRef = useRef<Array<() => void>>([]);
-  const verifyInFlightRef = useRef(false);
+  const isCapturingRef = useRef(false);
   const startInFlightRef = useRef(false);
   const isMountedRef = useRef(true);
   const hasEndedRef = useRef(false);
@@ -256,13 +266,8 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
           if (message.type === "audio" && message.data) {
             playAudio(message.data);
           }
-          // Live conversation transcript (both technician and ARIA)
-          else if (message.type === "transcript" && message.text) {
-            const role: "tech" | "aria" = message.role === "tech" ? "tech" : "aria";
-            setMessages((prev) => [...prev, { role, text: message.text }]);
-            if (role === "aria") {
-              setCurrentAriaMessage(message.text);
-            }
+          else if (message.type === "transcript" && message.role === "aria" && message.text) {
+            setCurrentAriaMessage(message.text);
           }
           // THE KILL SWITCH: If the AI hears you, empty the queue and stop playing!
           else if (message.type === "interrupt") {
@@ -328,31 +333,6 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
   const FRAME_JPEG_QUALITY = 0.55;
   const WS_DRAIN_MAX_MS = 1500;
 
-  const acquireFrameCaptureLock = (wait: boolean): Promise<boolean> => {
-    if (!frameCaptureLockHeldRef.current) {
-      frameCaptureLockHeldRef.current = true;
-      return Promise.resolve(true);
-    }
-    if (!wait) {
-      return Promise.resolve(false);
-    }
-    return new Promise((resolve) => {
-      frameCaptureLockWaitersRef.current.push(() => {
-        frameCaptureLockHeldRef.current = true;
-        resolve(true);
-      });
-    });
-  };
-
-  const releaseFrameCaptureLock = () => {
-    const next = frameCaptureLockWaitersRef.current.shift();
-    if (next) {
-      next();
-    } else {
-      frameCaptureLockHeldRef.current = false;
-    }
-  };
-
   const waitForWsDrain = (ws: WebSocket): Promise<void> =>
     new Promise((resolve) => {
       const deadline = performance.now() + WS_DRAIN_MAX_MS;
@@ -370,27 +350,19 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
       check();
     });
 
-  const sendFrameBlob = async (blob: Blob, options?: { verify?: boolean }) => {
+  const sendFrameBlob = async (blob: Blob) => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       throw new Error("WebSocket not open");
-    }
-    if (options?.verify) {
-      ws.send(JSON.stringify({ type: "frame_meta", verify: true }));
     }
     ws.send(blob);
     await waitForWsDrain(ws);
   };
 
-  const captureAndSendFrame = async (options?: { verify?: boolean }): Promise<void> => {
-    const acquired = await acquireFrameCaptureLock(!!options?.verify);
-    if (!acquired) {
-      return;
-    }
+  const captureAndSendFrame = async (): Promise<void> => {
+    if (isCapturingRef.current || isPausedRef.current) return;
+    isCapturingRef.current = true;
     try {
-      if (isPausedRef.current && !options?.verify) {
-        return;
-      }
       if (!videoRef.current || !canvasRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
         throw new Error("Capture unavailable");
       }
@@ -422,9 +394,9 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
       if (!blob) {
         throw new Error("Failed to encode frame");
       }
-      await sendFrameBlob(blob, options);
+      await sendFrameBlob(blob);
     } finally {
-      releaseFrameCaptureLock();
+      isCapturingRef.current = false;
     }
   };
 
@@ -507,7 +479,7 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
   // --- PUSH-TO-TALK ---
   // Mic audio only streams to the backend while the button is held down.
   const startTalking = () => {
-    if (isPaused) return;
+    if (isPaused || !isOnline) return;
     // Resume the AudioContext in case the browser suspended it (mobile autoplay policy)
     if (audioCtxRef.current && audioCtxRef.current.state === "suspended") {
       audioCtxRef.current.resume().catch(() => {});
@@ -519,36 +491,11 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
     setIsHolding(false);
   };
 
-  const handleManualVerify = async () => {
-    if (verifyInFlightRef.current) return;
-    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-
-    verifyInFlightRef.current = true;
-    setStatus("Connecting...");
-
-    try {
-      await captureAndSendFrame({ verify: true });
-      const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "command", name: "verify" }));
-      }
-    } catch (e) {
-      console.error("Verify frame send failed:", e);
-    } finally {
-      verifyInFlightRef.current = false;
-      setTimeout(() => setStatus("AI Online"), 1500);
-    }
-  };
-
   const handleComplete = async () => {
     setIsCompleting(true);
     await onComplete?.();
     setIsCompleting(false);
   };
-
-  const isOnline = status === 'AI Online';
-  // ARIA's latest words are already shown large, so don't repeat them below.
-  const earlierMessages = messages.at(-1)?.role === 'aria' ? messages.slice(0, -1) : messages;
 
   if (!isCameraStarted) {
     return (
@@ -573,74 +520,81 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
     );
   }
 
+  const words = isPaused
+    ? "Paused. Tap Resume when you're ready."
+    : currentAriaMessage || (isOnline ? 'One moment…' : 'Calling ARIA. This can take up to a minute.');
+
   return (
-    <main className="flex h-dvh flex-col overflow-hidden bg-page text-lg text-gray-900">
+    <main className="h-dvh overflow-hidden bg-page text-lg text-gray-900">
       <canvas ref={canvasRef} className="hidden" />
 
-      <div className="relative mx-auto h-[36%] w-full max-w-[420px] shrink-0 p-3 pb-0">
-        <div className="relative h-full overflow-hidden rounded-[28px] bg-gray-900">
-          <video ref={videoRef} autoPlay playsInline muted className="h-full w-full object-cover" />
-          {!hasCamera && (
-            <p className="absolute inset-0 flex items-center justify-center p-6 text-center text-white">
-              Your camera is off. Tell ARIA what you see.
-            </p>
-          )}
-          {label && (
-            <p className="absolute left-3 top-3 rounded-full bg-white px-3 py-1 font-medium">{label}</p>
-          )}
-          {frameNotice && (
-            <p role="status" className="absolute inset-x-3 bottom-3 rounded-2xl bg-white px-4 py-2 text-center">
-              {frameNotice}
-            </p>
-          )}
-        </div>
-      </div>
-
-      <div className="mx-auto flex min-h-0 w-full max-w-[420px] flex-1 flex-col gap-3 p-3">
-        <div className="flex min-h-0 flex-1 flex-col rounded-[28px] bg-white p-5">
-          <p className="font-semibold">ARIA</p>
-          <p aria-live="polite" className="mt-1 max-h-32 shrink-0 overflow-y-auto text-xl leading-snug">
-            {currentAriaMessage || (isOnline ? 'One moment…' : 'Calling ARIA. This can take up to a minute.')}
+      <div className="relative mx-auto h-full max-w-[420px] overflow-hidden bg-black">
+        <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 size-full object-cover" />
+        {!hasCamera && (
+          <p className="absolute inset-x-6 top-1/4 text-center text-2xl font-medium leading-snug text-white">
+            Your camera is off. Tell ARIA what you see.
           </p>
-          <div className="mt-4 min-h-0 flex-1 space-y-2 overflow-y-auto border-t border-gray-200 pt-4">
-            {earlierMessages.map((message, index) => (
-              <p
-                key={index}
-                className={`w-fit max-w-[85%] rounded-3xl px-4 py-2.5 ${
-                  message.role === 'tech' ? 'ml-auto bg-gray-900 text-white' : 'bg-gray-100'
-                }`}
-              >
-                {message.text}
-              </p>
-            ))}
-            <div ref={transcriptEndRef} />
+        )}
+
+        <div className="absolute inset-x-4 top-4 flex items-center justify-between gap-3">
+          <p className="rounded-full bg-white px-4 py-2 font-semibold tabular-nums">{formatTimeLeft(secondsLeft)}</p>
+          <div className="w-24">
+            <PillButton variant="secondary" onClick={() => onEnd()}>End</PillButton>
           </div>
         </div>
-
-        <button
-          type="button"
-          onPointerDown={startTalking}
-          onPointerUp={stopTalking}
-          onPointerLeave={stopTalking}
-          onPointerCancel={stopTalking}
-          onContextMenu={(e) => e.preventDefault()}
-          disabled={!isOnline || isPaused}
-          className={`min-h-16 w-full shrink-0 touch-none select-none rounded-full text-xl font-semibold text-white ${
-            isHolding ? 'bg-gray-700' : 'bg-black'
-          } disabled:bg-gray-500`}
-        >
-          {isHolding ? 'Listening…' : 'Hold to speak'}
-        </button>
-        <div className="grid shrink-0 grid-cols-3 gap-2">
-          <PillButton variant="secondary" onClick={handleTogglePause}>{isPaused ? 'Resume' : 'Pause'}</PillButton>
-          <PillButton variant="secondary" onClick={handleManualVerify}>Look again</PillButton>
-          <PillButton variant="secondary" onClick={() => onEnd()}>End</PillButton>
-        </div>
-        {onComplete && (
-          <PillButton variant="secondary" onClick={handleComplete}>
-            {isCompleting ? 'Saving…' : 'Mark as complete'}
-          </PillButton>
+        {(frameNotice || label) && (
+          <p role="status" className="absolute inset-x-4 top-20 mx-auto w-fit rounded-3xl bg-white px-4 py-2 text-center">
+            {frameNotice ?? label}
+          </p>
         )}
+
+        <div className="absolute inset-x-0 bottom-0 rounded-t-[32px] bg-white px-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-6">
+          <p className="font-medium text-gray-600">ARIA</p>
+          <p
+            aria-live="polite"
+            className={`mt-1 max-h-[28dvh] overflow-y-auto font-semibold tracking-tight ${
+              words.length > LONG_REPLY_CHARS ? 'text-xl leading-snug' : 'text-[26px] leading-[1.22]'
+            }`}
+          >
+            {words}
+          </p>
+          <div className="mt-5 grid grid-cols-[1fr_88px_1fr] items-center gap-3">
+            <button
+              type="button"
+              aria-label="Hold to speak"
+              onPointerDown={startTalking}
+              onPointerUp={stopTalking}
+              onPointerLeave={stopTalking}
+              onPointerCancel={stopTalking}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`col-start-2 flex size-22 touch-none select-none items-center justify-center rounded-full bg-black text-white outline-offset-4 focus-visible:outline-2 focus-visible:outline-black ${
+                isHolding ? 'ring-8 ring-gray-300' : ''
+              }`}
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                className="size-9 fill-none stroke-current stroke-2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <rect x="9" y="3" width="6" height="11" rx="3" />
+                <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
+              </svg>
+            </button>
+            <PillButton variant="secondary" onClick={handleTogglePause}>{isPaused ? 'Resume' : 'Pause'}</PillButton>
+          </div>
+          <p aria-hidden="true" className="mt-2 text-center text-gray-600">
+            {isHolding ? 'Listening…' : 'Hold to speak'}
+          </p>
+          {onComplete && (
+            <div className="mt-3">
+              <PillButton variant="secondary" onClick={handleComplete}>
+                {isCompleting ? 'Saving…' : 'Mark as complete'}
+              </PillButton>
+            </div>
+          )}
+        </div>
       </div>
     </main>
   );
