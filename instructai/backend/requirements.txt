@@ -3,4 +3,3 @@ uvicorn[standard]
 python-dotenv
 google-genai>=2.3.0
 pydantic
-httpx
