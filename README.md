@@ -1,103 +1,178 @@
 # InstructAI
 
-AI-guided auditing assistant for IT infrastructure.
+**Is it your wifi or your provider?** InstructAI is a phone web page that finds out, shows its evidence, and writes the fault report to send to your provider. If you need a hand, ARIA, a voice assistant, looks at your router through the camera and helps you one step at a time.
 
-## Project Overview
+There is no app to install and no signup.
 
-InstructAI is a real-time, multimodal assistant that allows IT technicians to stream live audio and video from the field to a backend powered by Google's Gemini Live API. It has transitioned into a complete Web Application (Next.js) with a FastAPI backend and Supabase for authentication and database management.
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/start.png" width="240" alt="Start screen. A white half says: Is it your wifi. A black half says: or your provider?"></td>
+    <td align="center"><img src="docs/screenshots/question.png" width="240" alt="Question screen asking: Are you on your home wifi?"></td>
+    <td align="center"><img src="docs/screenshots/checking.png" width="240" alt="Checking screen with three tests ticking off"></td>
+  </tr>
+  <tr>
+    <td align="center">1. Start</td>
+    <td align="center">2. One question</td>
+    <td align="center">3. The tests run</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/result-provider.png" width="240" alt="Result screen saying the internet connection looks down, usually the provider's side"></td>
+    <td align="center"><img src="docs/screenshots/report.png" width="240" alt="Fault report with the test results and a copy button"></td>
+    <td align="center"><img src="docs/screenshots/before-call.png" width="240" alt="Privacy note shown before a call with ARIA starts"></td>
+  </tr>
+  <tr>
+    <td align="center">4. The answer</td>
+    <td align="center">5. A report to send</td>
+    <td align="center">6. Before a call with ARIA</td>
+  </tr>
+</table>
 
-## Project Structure
+<sub>Screenshots of the app itself. The broken connection in 4 and 5 was simulated, so the fault could be shown on demand.</sub>
 
-- `/backend`: FastAPI backend (Python) that manages the WebSocket connection with the web app and interfaces with the Gemini Live Realtime API.
-- `/web-app`: Next.js web application (React, Tailwind CSS, Supabase) for Admin dispatchers and Field Technicians.
+## The main idea
 
-## Prerequisites
+**The browser measures. A plain table decides. The AI only explains.**
 
-- **Python 3.10+** (for backend)
-- **Node.js 18+** (for frontend)
-- **Supabase** project for database and authentication
-- **Google Gemini API Key**
-- **GitHub, Render, and Vercel accounts** (for deployment)
+An AI model can sound sure and be wrong, and a wrong answer here sends someone to argue with their provider for nothing. So the model never makes the diagnosis. It is given the result and helps the person act on it.
 
----
+```mermaid
+flowchart LR
+    A[Tests in the phone's browser] --> B[Verdict table]
+    B --> C[Answer on screen]
+    B --> D[Report for the provider]
+    B -->|result code only| E[Backend]
+    E <-->|voice and video| F[ARIA on Gemini Live]
+```
 
-## Live Deployment (Current Setup)
+## How it finds the fault
 
-The application is currently deployed and live on the internet. Code pushed to the `main` branch on GitHub automatically triggers builds on the hosting platforms.
+| Test | How it works |
+|---|---|
+| Internet | Reaches `1.1.1.1` and `8.8.8.8` by number, so it works even when website names don't |
+| Website names (DNS) | Looks up a new made-up name each time, so the phone can't answer from memory |
+| Speed | Downloads a 1MB file three times and takes the middle result |
+| Router | Only if the internet fails: tries three common home router addresses |
 
-### 1. Backend (Render)
-The FastAPI backend is hosted as a Web Service on [Render](https://render.com/). 
-- It handles persistent WebSocket connections.
-- Requires the `GEMINI_API_KEY` environment variable in the Render dashboard.
-- Starts using the command: `uvicorn main:app --host 0.0.0.0 --port 10000`
+It also asks about the router's lights and, when the speed is slow, whether you are next to the router. These are the main results:
 
-### 2. Frontend (Vercel)
-The Next.js web application is hosted on [Vercel](https://vercel.com/). Vercel provides a secure `https://` context out-of-the-box, which is strictly required by modern mobile browsers to access the camera and microphone (`navigator.mediaDevices`).
-- Requires Supabase credentials and the Render backend URL in the Vercel dashboard.
+| What it sees | What it says |
+|---|---|
+| No internet, and the router answers or shows a red light | The connection looks down, usually the provider's side |
+| No internet, and nothing else to go on | It can't tell why yet |
+| Internet works, names don't | It's having trouble finding websites |
+| Slow away from the router, then fast next to it | The wifi isn't reaching you well |
+| Slow even next to the router | Weak wifi probably isn't the cause |
+| Phone is on mobile data | The home internet wasn't checked |
+| Everything works | No problem right now |
 
----
+The full table is in [`verdict.ts`](instructai/web-app/src/utils/verdict.ts), and every row has a test.
 
-## Local Development Setup
+### When it isn't sure, it says so
 
-If you are developing or testing new features locally, follow these steps:
+- A silent router is reported as "couldn't test", never "failed". The browser may simply have blocked the request.
+- If it can't confirm which network the phone is on, the report says so, and it won't blame the line unless a router light is red.
+- If the phone locks partway through, a cut-off test is not counted as a fault.
+- Speed is given as a range, such as "2 to 10 Mbps". A 1MB file is too small for an exact number.
 
-### 1. Backend (FastAPI)
+## Talking to ARIA
 
-1. Navigate to the `backend` directory:
-   ```bash
-   cd backend
+ARIA gets the result before the call starts. She introduces herself, says what was found, and gives one step at a time. Hold the button to speak.
 
-----------------------------------------------------------------------------------------------------
+- Refuse the camera and the call carries on by voice.
+- Her instructions tell her to refuse risky steps, such as a factory reset or changing the wifi password or provider login.
+- Calls need no login, so the backend limits them: 3 minutes each, 5 at once, and 5 an hour from one internet connection.
 
-Activate the Python environment:
+## Privacy
 
-Windows: venv\Scripts\activate
+- Reports stay on your phone, and only the last five are kept. A report goes nowhere unless you copy it and send it yourself.
+- During a call, your camera and voice go to Google's Gemini API, along with the result of the check. The app tells you about the camera and voice before they start, and asks you to cover any password on the router.
 
-Unix/macOS: source venv/bin/activate
+## Built with
 
-Install requirements:
+| Part | Tools | Hosted on |
+|---|---|---|
+| Web app | Next.js, React, TypeScript, Tailwind CSS | Vercel |
+| Backend | Python, FastAPI, WebSockets | Render |
+| Voice and video | Gemini Live API | Google |
 
-Bash
-pip install -r requirements.txt
-Configure Environment Variables:
-Create a .env file in the backend directory with:
+```
+instructai/
+  web-app/
+    src/app/page.tsx          the home page, from first question to result
+    src/components/           the split screen, report, ARIA panel and call screen
+    src/utils/checks.ts       the four tests
+    src/utils/verdict.ts      the verdict table
+    src/utils/report.ts       the report text, and saving it on the phone
+  backend/
+    main.py                   call limits, ARIA's instructions, link to Gemini
+supabase/                     database for the older technician pages
+```
 
-Code snippet
-GEMINI_API_KEY=your_gemini_api_key
-Start the server:
+InstructAI began as a tool for IT technicians. Those pages still exist at `/tech` and `/admin`, and they are the only part that uses Supabase.
 
-Bash
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload   
-The backend will run at http://localhost:8000 (WebSocket at ws://localhost:8000/ws).
+## Run it on your computer
 
-2. Frontend (Next.js Web App)
-Navigate to the web-app directory:
+You need Node.js 22.6 or newer. For calls with ARIA you also need Python 3.10 or newer and a [Gemini API key](https://aistudio.google.com/apikey).
 
-Bash
-cd web-app
-Install dependencies:
+**Web app**
 
-Bash
+```bash
+cd instructai/web-app
 npm install
-Configure Environment Variables:
-Create a .env.local file in the web-app directory with your Supabase credentials and local backend URL:
-
-Code snippet
-NEXT_PUBLIC_SUPABASE_URL=your_supabase_url
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
-NEXT_PUBLIC_BACKEND_WS_URL=ws://localhost:8000/ws
-Start the development server:
-
-Bash
+cp .env.local.example .env.local
 npm run dev
-The web app will run at http://localhost:3000.
+```
 
-Note on Secure Contexts (Mobile Testing Locally)
-Because the web app requires access to navigator.mediaDevices (Camera and Microphone), modern browsers enforce a Secure Context. When testing on a separate device (like a mobile phone) without using the Vercel deployment, you must expose both the frontend and backend over HTTPS/WSS.
+Open http://localhost:3000. The wifi check works straight away. The Supabase values only matter for the technician pages.
 
-Expose the backend over HTTPS/WSS (for example with a tunnel to port 8000) and set `NEXT_PUBLIC_BACKEND_WS_URL` to the public `wss://` WebSocket URL.
+**Backend, for calls with ARIA**
 
-Use Cloudflare Tunnels to expose the Next.js frontend (port 3000):
+```bash
+cd instructai/backend
+python -m venv venv
+source venv/bin/activate      # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env
+```
 
-Bash
-npx cloudflared tunnel --url http://localhost:3000 --http-host-header localhost
+Fill in `.env`:
+
+```
+GEMINI_API_KEY=your_key
+ALLOWED_ORIGINS=http://localhost:3000
+```
+
+Then start it:
+
+```bash
+uvicorn main:app --port 8000
+```
+
+Phones only allow the camera and microphone on `https://` pages, so to try a call on a phone, use a deployed version.
+
+**Tests**
+
+```bash
+cd instructai/web-app
+npm test
+```
+
+## Deploy
+
+Pushing to `main` deploys both parts.
+
+| Where | Setting | Value |
+|---|---|---|
+| Vercel | `NEXT_PUBLIC_BACKEND_WS_URL` | `wss://your-backend/ws` |
+| Vercel | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | From your Supabase project |
+| Render | `GEMINI_API_KEY` | Your Gemini key |
+| Render | `ALLOWED_ORIGINS` | The web app's address, with no slash at the end. Separate several with commas. |
+
+Render's start command is `uvicorn main:app --host 0.0.0.0 --port 10000`. Keep it to one server process, because the call limits are held in memory.
+
+## Limits
+
+- So far it has been tested in a browser with simulated networks and a stand-in for Gemini. Tests on real phones and routers come next.
+- A browser can't read wifi signal strength or the router's own settings, so weak wifi is worked out by testing in two places.
+- iPhones don't tell a web page whether it is on wifi or mobile data, so there the app goes by your answer.
+- On Render's free plan the backend sleeps when idle, so the first call can take up to a minute to connect.
