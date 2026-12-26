@@ -2,8 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ChoiceButtons } from "@/src/components/choice-buttons";
+import { FaultReportCard, SavedReports } from "@/src/components/fault-report";
 import { runChecks } from "@/src/utils/checks";
 import type { CheckName } from "@/src/utils/checks";
+import { deleteReport, saveReport } from "@/src/utils/report";
+import type { FaultReport } from "@/src/utils/report";
 import {
   CHECK_LABEL,
   getVerdict,
@@ -13,7 +16,7 @@ import {
   SPEED_LABEL,
   VERDICT_TEXT,
 } from "@/src/utils/verdict";
-import type { CheckResults, Light, NearRouter, Network, VerdictInput } from "@/src/utils/verdict";
+import type { CheckResults, Light, NearRouter, Network } from "@/src/utils/verdict";
 
 type Step = "start" | "testing" | "results";
 type Progress = Partial<Record<CheckName, "running" | "done">>;
@@ -69,7 +72,7 @@ export default function FixPage() {
   const [step, setStep] = useState<Step>("start");
   const [network, setNetwork] = useState<Network | null>(null);
   const [progress, setProgress] = useState<Progress>({});
-  const [report, setReport] = useState<VerdictInput | null>(null);
+  const [report, setReport] = useState<FaultReport | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const isFirstRender = useRef(true);
 
@@ -92,19 +95,26 @@ export default function FixPage() {
       setStep("testing");
       checks = await runChecks((name, state) => setProgress((current) => ({ ...current, [name]: state })));
     }
-    const finished: VerdictInput = {
+    const finished: FaultReport = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      testedAt: new Date().toISOString(),
       network,
       checks,
       light: "cant-tell",
       nearRouter: "unanswered",
+      startedWhen: null,
+      restarted: null,
     };
     setReport(finished);
+    saveReport(finished);
     setStep("results");
   };
 
-  const updateReport = (change: Partial<VerdictInput>) => {
+  const updateReport = (change: Partial<FaultReport>) => {
     if (!report) return;
-    setReport({ ...report, ...change });
+    const updated = { ...report, ...change };
+    setReport(updated);
+    saveReport(updated);
   };
 
   const verdict = report && VERDICT_TEXT[getVerdict(report)];
@@ -146,6 +156,7 @@ export default function FixPage() {
                 <p className="mt-3 text-sm text-gray-600">The speed test downloads about 3MB.</p>
               )}
             </section>
+            <SavedReports />
           </>
         )}
 
@@ -207,6 +218,16 @@ export default function FixPage() {
                 Test again
               </button>
             </section>
+            <FaultReportCard
+              report={report}
+              onChange={updateReport}
+              onDelete={() => {
+                deleteReport(report.id);
+                setReport(null);
+                setStep("start");
+              }}
+            />
+            <SavedReports hideId={report.id} />
           </>
         )}
       </div>
