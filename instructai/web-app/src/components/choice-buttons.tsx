@@ -27,7 +27,7 @@ export function ChoiceButtons<Value extends string>({
       >
         {question}
       </legend>
-      {hint && <p className="mt-2 text-gray-600">{hint}</p>}
+      {hint && <p className="mt-2 text-neutral-600">{hint}</p>}
       <p role="alert" className="mt-1 font-semibold">
         {reminder}
       </p>
@@ -43,7 +43,7 @@ export function ChoiceButtons<Value extends string>({
               className={`min-h-14 touch-manipulation rounded-full px-3 font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black ${
                 isSelected
                   ? "border-2 border-indigo-600 text-indigo-700"
-                  : "border border-gray-300 text-gray-900 active:bg-gray-100"
+                  : "border border-neutral-300 text-neutral-900 active:bg-neutral-100"
               }`}
             >
               {label}

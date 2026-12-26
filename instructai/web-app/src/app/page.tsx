@@ -6,7 +6,14 @@ import { CallScreen } from "@/src/components/call-screen";
 import { ChoiceButtons } from "@/src/components/choice-buttons";
 import { ReportCard, SavedReports, useSavedReports } from "@/src/components/fault-report";
 import { PillButton } from "@/src/components/pill-button";
-import { RouterDrawing } from "@/src/components/router-drawing";
+import {
+  DecidingBlack,
+  DecidingWhite,
+  SplitResult,
+  SplitStage,
+  StartBlack,
+  StartWhite,
+} from "@/src/components/split-screen";
 import { phoneReportsMobileData, runChecks } from "@/src/utils/checks";
 import type { CheckName } from "@/src/utils/checks";
 import { deleteReport, formatDateTime, newReport, saveReport } from "@/src/utils/report";
@@ -14,8 +21,9 @@ import type { FaultReport } from "@/src/utils/report";
 import { getVerdict, isSlow, VERDICT_TEXT } from "@/src/utils/verdict";
 import type { CheckResults, Light, NearRouter, Network } from "@/src/utils/verdict";
 
-// "latest" shows the newest report, or the question when there isn't one yet.
+// "latest" shows the newest report, or the first screen when there isn't one yet.
 type Step = "latest" | "question" | "testing" | "calling";
+
 // The free server sleeps when idle, so wake it while the person is still reading.
 function wakeCallServer() {
   const url = process.env.NEXT_PUBLIC_BACKEND_WS_URL;
@@ -131,36 +139,26 @@ export default function HomePage() {
     setStep("calling");
   };
 
-  if (step === "latest" && !report) {
-    return (
-      <main className="flex min-h-dvh flex-col bg-page px-6 pb-28 pt-5 text-lg text-gray-900">
-        <div className="mx-auto flex w-full max-w-[420px] flex-1 flex-col">
-          <p className="font-semibold">InstructAI</p>
-          <div className="relative my-4 max-h-80 min-h-28 flex-1">
-            <RouterDrawing className="absolute inset-0 size-full" />
-          </div>
-          <h1 ref={headingRef} tabIndex={-1} className="text-[40px] font-semibold leading-[1.05] tracking-[-0.035em] outline-none">
-            Is it your wifi or your provider?
-          </h1>
-          <p className="mb-5 mt-3 text-gray-600">
-            I&apos;m ARIA. Answer a question or two and I&apos;ll help you find out what&apos;s wrong.
-          </p>
-          <PillButton onClick={goToQuestion}>Get started</PillButton>
-        </div>
-        <AriaSheet hasResult={false} onCheck={goToQuestion} onTalk={talkToAria} />
-      </main>
-    );
-  }
+  const brand = "absolute left-6 top-5 font-semibold";
 
-  return (
-    <main className="min-h-dvh bg-page px-4 pb-32 pt-4 text-lg text-gray-900 sm:pt-12">
-      <div className="mx-auto max-w-[420px] space-y-3">
-        {step === "question" && (
-          <>
-            <section className="rounded-[28px] bg-white p-6">
-              <h1 ref={headingRef} tabIndex={-1} className="sr-only">
-                Check my wifi
-              </h1>
+  if (step === "question") {
+    return (
+      <SplitStage
+        whiteHeight="calc(100% - clamp(48px, 100% - 505px, 88px))"
+        white={
+          <div className="px-6 pb-6">
+            <div className="flex min-h-14 items-center justify-between pt-1">
+              <p className="font-semibold">InstructAI</p>
+              {report && (
+                <button type="button" onClick={() => setStep("latest")} className="min-h-14 pl-6 font-medium text-neutral-600">
+                  Back
+                </button>
+              )}
+            </div>
+            <h1 ref={headingRef} tabIndex={-1} className="sr-only">
+              Check my wifi
+            </h1>
+            <div className="pt-[clamp(0px,3dvh,32px)]">
               <ChoiceButtons
                 question="Are you on your home wifi?"
                 hint="Look for the wifi symbol at the top of your phone."
@@ -171,118 +169,147 @@ export default function HomePage() {
                 size="title"
                 reminder={needsAnswer ? "Please pick one first." : undefined}
               />
-              <div className="mt-6">
-                <PillButton onClick={() => (network ? start(network) : setNeedsAnswer(true))}>Check my wifi</PillButton>
-              </div>
-              {network !== "mobile-data" && (
-                <p className="mt-3 text-center text-gray-600">Uses about 3MB of data.</p>
-              )}
-            </section>
-            <SavedReports />
-          </>
-        )}
+            </div>
+            <div className="mt-6">
+              <PillButton onClick={() => (network ? start(network) : setNeedsAnswer(true))}>Check my wifi</PillButton>
+            </div>
+            {network !== "mobile-data" && <p className="mt-3 text-center text-neutral-600">Uses about 3MB of data.</p>}
+          </div>
+        }
+        black={
+          <p className="flex h-full items-center px-6 text-[26px] font-medium leading-tight tracking-[-0.02em] text-neutral-400">
+            or your provider?
+          </p>
+        }
+      />
+    );
+  }
 
-        {step === "testing" && (
-          <section className="rounded-[28px] bg-white p-6">
-            <h1 ref={headingRef} tabIndex={-1} className="text-[28px] font-semibold leading-tight tracking-tight outline-none">
-              Checking your wifi
+  if (step === "testing") {
+    return (
+      <SplitStage
+        whiteHeight="50%"
+        isDeciding
+        white={
+          <>
+            <p className={brand}>InstructAI</p>
+            <DecidingWhite />
+          </>
+        }
+        black={
+          <DecidingBlack>
+            <h1 ref={headingRef} tabIndex={-1} className="mt-[clamp(20px,5dvh,48px)] text-[26px] font-semibold tracking-tight outline-none">
+              Checking…
             </h1>
-            <p className="mt-2 text-gray-600">Keep this page open and the screen on.</p>
-            <ul className="mt-4 divide-y divide-gray-200" aria-live="polite">
-              {TESTING_ROWS.map(({ name, label }) => {
-                const state = progress[name];
-                return (
-                  <li key={name} className="flex min-h-14 items-center gap-4">
-                    <span
-                      aria-hidden="true"
-                      className={`flex size-7 shrink-0 items-center justify-center rounded-full border-2 ${
-                        state === "done" ? "border-black bg-black" : state === "running" ? "border-black" : "border-gray-300"
-                      }`}
-                    >
-                      {state === "done" && (
-                        <svg viewBox="0 0 16 16" className="size-4 fill-none stroke-white stroke-2">
-                          <path d="M3.5 8.5l3 3 6-7" />
-                        </svg>
-                      )}
-                      {state === "running" && <span className="size-2.5 animate-pulse rounded-full bg-black" />}
-                    </span>
-                    <span className={state ? "font-medium" : "text-gray-600"}>{label}</span>
-                    <span className="sr-only">{state === "done" ? "done" : state === "running" ? "checking now" : "waiting"}</span>
-                  </li>
-                );
-              })}
-            </ul>
-            {progress.router === "running" && (
-              <p className="mt-4 rounded-2xl bg-page p-4">
+            {progress.router === "running" ? (
+              <p className="mt-2 text-neutral-200">
                 Looking for your router. If your phone asks about devices on your network, tap Allow.
               </p>
+            ) : (
+              <ul className="mt-1" aria-live="polite">
+                {TESTING_ROWS.map(({ name, label }) => {
+                  const state = progress[name];
+                  return (
+                    <li key={name} className="flex min-h-11 items-center gap-3.5">
+                      <span
+                        aria-hidden="true"
+                        className={`flex size-7 shrink-0 items-center justify-center rounded-full border-2 ${
+                          state === "done" ? "border-white bg-white" : state === "running" ? "border-white" : "border-neutral-500"
+                        }`}
+                      >
+                        {state === "done" && (
+                          <svg viewBox="0 0 16 16" className="size-4 fill-none stroke-black stroke-2">
+                            <path d="M3.5 8.5l3 3 6-7" />
+                          </svg>
+                        )}
+                        {state === "running" && <span className="size-2.5 animate-pulse rounded-full bg-white" />}
+                      </span>
+                      <span className={state ? "font-medium" : "text-neutral-300"}>{label}</span>
+                      <span className="sr-only">{state === "done" ? "done" : state === "running" ? "checking now" : "waiting"}</span>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
-          </section>
-        )}
+          </DecidingBlack>
+        }
+      />
+    );
+  }
 
-        {step === "latest" && report && verdict && (
+  if (!report || !verdictCode || !verdict) {
+    return (
+      <SplitStage
+        whiteHeight="min(46.5%, 100% - 330px)"
+        white={
           <>
-            {callNotice && (
-              <p role="status" className="rounded-[28px] bg-white px-6 py-4 font-medium">
-                {callNotice}
-              </p>
-            )}
-            <section className="space-y-5 rounded-[28px] bg-white p-6">
-              <div aria-live="polite">
-                <h1 ref={headingRef} tabIndex={-1} className="text-[26px] font-semibold leading-[1.15] tracking-tight outline-none">
-                  {verdict.headline}
-                </h1>
-                <p className="mt-3 text-gray-700">{verdict.next}</p>
-              </div>
-              {report.network === "unconfirmed" && (
-                <ChoiceButtons
-                  question="Can you see the wifi symbol at the top of your phone?"
-                  options={WIFI_SYMBOL_OPTIONS}
-                  selected={null}
-                  onSelect={(answer) =>
-                    answer === "yes" ? start("home-wifi") : updateReport({ network: "mobile-data", checks: null })
-                  }
-                />
-              )}
-              {asksIfNearRouter && (
-                <ChoiceButtons
-                  question="Are you next to the router?"
-                  options={NEAR_OPTIONS}
-                  selected={report.nearRouter}
-                  onSelect={(nearRouter) => updateReport({ nearRouter })}
-                />
-              )}
-              <ChoiceButtons
-                question="Is any light on your router red?"
-                options={LIGHT_OPTIONS}
-                selected={report.light}
-                onSelect={(light) => updateReport({ light })}
-              />
-            </section>
-            <section className="rounded-[28px] bg-white px-6 pb-3 pt-2">
-              <ReportCard
-                key={report.id}
-                report={report}
-                onChange={updateReport}
-                onDelete={() => {
-                  deleteReport(report.id);
-                  setStep("question");
-                }}
-              >
-                <PillButton variant="secondary" onClick={talkToAria}>
-                  Talk to ARIA
-                </PillButton>
-                <PillButton variant="secondary" onClick={goToQuestion}>
-                  Test again
-                </PillButton>
-              </ReportCard>
-            </section>
-            <p className="text-center text-gray-600">Tested {formatDateTime(new Date(report.testedAt))}</p>
-            <SavedReports hideId={report.id} />
+            <p className={brand}>InstructAI</p>
+            <h1 ref={headingRef} tabIndex={-1} className="sr-only">
+              Is it your wifi or your provider?
+            </h1>
+            <StartWhite />
           </>
-        )}
+        }
+        black={<StartBlack />}
+      >
+        <AriaSheet hasResult={false} onCheck={goToQuestion} onTalk={talkToAria} />
+      </SplitStage>
+    );
+  }
+
+  return (
+    <main className="min-h-dvh bg-page text-lg text-neutral-900">
+      <div className="mx-auto max-w-[420px] pb-36">
+        <SplitResult code={verdictCode} text={verdict} headingRef={headingRef}>
+          {callNotice && (
+            <p role="status" className="rounded-3xl bg-page px-5 py-4 font-medium">
+              {callNotice}
+            </p>
+          )}
+          {report.network === "unconfirmed" && (
+            <ChoiceButtons
+              question="Can you see the wifi symbol at the top of your phone?"
+              options={WIFI_SYMBOL_OPTIONS}
+              selected={null}
+              onSelect={(answer) =>
+                answer === "yes" ? start("home-wifi") : updateReport({ network: "mobile-data", checks: null })
+              }
+            />
+          )}
+          {asksIfNearRouter && (
+            <ChoiceButtons
+              question="Are you next to the router?"
+              options={NEAR_OPTIONS}
+              selected={report.nearRouter}
+              onSelect={(nearRouter) => updateReport({ nearRouter })}
+            />
+          )}
+          <ChoiceButtons
+            question="Is any light on your router red?"
+            options={LIGHT_OPTIONS}
+            selected={report.light}
+            onSelect={(light) => updateReport({ light })}
+          />
+          <ReportCard
+            key={report.id}
+            report={report}
+            onChange={updateReport}
+            onDelete={() => {
+              deleteReport(report.id);
+              setStep("question");
+            }}
+          >
+            <PillButton variant="secondary" onClick={goToQuestion}>
+              Test again
+            </PillButton>
+          </ReportCard>
+        </SplitResult>
+        <div className="space-y-3 p-4">
+          <p className="text-center text-neutral-600">Tested {formatDateTime(new Date(report.testedAt))}</p>
+          <SavedReports hideId={report.id} />
+        </div>
       </div>
-      {step === "latest" && <AriaSheet hasResult onCheck={goToQuestion} onTalk={talkToAria} />}
+      <AriaSheet hasResult onCheck={goToQuestion} onTalk={talkToAria} />
     </main>
   );
 }

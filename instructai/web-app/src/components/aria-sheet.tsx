@@ -1,10 +1,23 @@
 "use client";
 
 import { useRef, useState } from "react";
-import type { PointerEvent } from "react";
+import type { PointerEvent, ReactNode } from "react";
 import { PillButton } from "@/src/components/pill-button";
 
 const SWIPE_DISTANCE_PX = 24;
+
+function Fold({ isShown, children }: { isShown: boolean; children: ReactNode }) {
+  return (
+    <div
+      inert={!isShown}
+      className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${
+        isShown ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
+      }`}
+    >
+      <div className="overflow-hidden">{children}</div>
+    </div>
+  );
+}
 
 type AriaSheetProps = {
   hasResult: boolean;
@@ -12,8 +25,8 @@ type AriaSheetProps = {
   onTalk: () => void;
 };
 
-// ARIA waits at the bottom of the screen. Swipe up or tap to open: swiping is
-// hard for some people, so a tap always works too.
+// ARIA waits at the bottom of the screen. Swipe up or tap the handle for more:
+// swiping is hard for some people, so a tap always works too.
 export function AriaSheet({ hasResult, onCheck, onTalk }: AriaSheetProps) {
   const [isOpen, setIsOpen] = useState(false);
   const startY = useRef<number | null>(null);
@@ -43,12 +56,12 @@ export function AriaSheet({ hasResult, onCheck, onTalk }: AriaSheetProps) {
       <section
         aria-label="ARIA, your wifi helper"
         onKeyDown={(event) => event.key === "Escape" && setIsOpen(false)}
-        className="fixed inset-x-0 bottom-0 mx-auto w-full max-w-[420px] rounded-t-[28px] bg-white pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_32px_rgba(0,0,0,0.12)]"
+        className="fixed inset-x-0 bottom-0 mx-auto w-full max-w-[420px] rounded-t-[28px] bg-white px-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-neutral-900 shadow-[0_-8px_32px_rgba(0,0,0,0.12)]"
       >
         <button
           type="button"
           aria-expanded={isOpen}
-          aria-controls="aria-sheet-content"
+          aria-label={isOpen ? "Close ARIA" : "Open ARIA"}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerEnd}
@@ -58,39 +71,33 @@ export function AriaSheet({ hasResult, onCheck, onTalk }: AriaSheetProps) {
             if (didSwipe.current) didSwipe.current = false;
             else setIsOpen(!isOpen);
           }}
-          className="block w-full touch-none select-none rounded-t-[28px] px-6 pb-4 pt-2.5 text-left focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-black"
+          className="-mx-6 -mt-6 block w-[calc(100%+3rem)] touch-none select-none pb-4 pt-8.5 focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-black"
         >
-          <span className="mx-auto block h-1.5 w-10 rounded-full bg-gray-300" />
-          <span className="mt-2 flex items-baseline justify-between">
-            <span className="text-xl font-semibold">ARIA</span>
-            <span className="text-gray-600">{isOpen ? "Close" : "Swipe up or tap"}</span>
-          </span>
+          <span className="mx-auto block h-1.5 w-10 rounded-full bg-neutral-300" />
         </button>
-        <div
-          id="aria-sheet-content"
-          inert={!isOpen}
-          className={`grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none ${
-            isOpen ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
-          }`}
-        >
-          <div className="overflow-hidden px-6">
-            <p className="text-2xl font-semibold leading-snug tracking-tight">
-              {hasResult ? "I've seen your result. Shall we fix it together?" : "Hello, I'm ARIA, your wifi helper."}
+        {!hasResult && (
+          <Fold isShown={!isOpen}>
+            <p className="pb-4">
+              <span className="font-semibold">I&apos;m ARIA.</span>{" "}
+              Answer a question or two and I&apos;ll help you find out what&apos;s wrong.
             </p>
-            <p className="mb-5 mt-2 text-gray-600">
-              {hasResult
-                ? "Talk to me and show me your router. I'll guide you one step at a time."
-                : "Check your wifi first. Then you can talk to me, show me your router, and I'll guide you."}
-            </p>
-            <div className="pb-6">
-              {hasResult ? (
-                <PillButton onClick={onTalk}>Talk to ARIA</PillButton>
-              ) : (
-                <PillButton onClick={onCheck}>Check my wifi</PillButton>
-              )}
-            </div>
-          </div>
-        </div>
+          </Fold>
+        )}
+        <Fold isShown={isOpen}>
+          <p className="text-2xl font-semibold leading-snug tracking-tight">
+            {hasResult ? "I've seen your result. Shall we fix it together?" : "Hello, I'm ARIA, your wifi helper."}
+          </p>
+          <p className="pb-5 pt-2 text-neutral-600">
+            {hasResult
+              ? "Talk to me and show me your router. I'll guide you one step at a time."
+              : "Check your wifi first. Then you can talk to me, show me your router, and I'll guide you."}
+          </p>
+        </Fold>
+        {hasResult ? (
+          <PillButton onClick={onTalk}>Talk to ARIA</PillButton>
+        ) : (
+          <PillButton onClick={onCheck}>Check my wifi</PillButton>
+        )}
       </section>
     </>
   );

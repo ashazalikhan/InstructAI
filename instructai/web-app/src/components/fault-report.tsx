@@ -35,7 +35,7 @@ function DeleteReport({ onDelete }: { onDelete: () => void }) {
       <button
         type="button"
         onClick={() => setIsAsking(true)}
-        className="min-h-14 w-full touch-manipulation text-gray-600"
+        className="min-h-14 w-full touch-manipulation text-neutral-600"
       >
         Delete this report
       </button>
@@ -92,8 +92,8 @@ export function ReportCard({ report, onDelete, onChange, children }: ReportCardP
       <details open={isOpen} onToggle={(event) => setIsOpen(event.currentTarget.open)} className="group">
         <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between font-semibold [&::-webkit-details-marker]:hidden">
           Report for your provider
-          <span className="font-normal text-gray-600 group-open:hidden">Open</span>
-          <span className="hidden font-normal text-gray-600 group-open:inline">Close</span>
+          <span className="font-normal text-neutral-600 group-open:hidden">Open</span>
+          <span className="hidden font-normal text-neutral-600 group-open:inline">Close</span>
         </summary>
         <div className="space-y-6 pb-5 pt-2">
           {onChange && (
@@ -124,8 +124,10 @@ export function ReportCard({ report, onDelete, onChange, children }: ReportCardP
         </div>
       </details>
       <div className="space-y-2.5">
-        <PillButton onClick={copy}>{copyState === "copied" ? "Copied" : "Copy report"}</PillButton>
-        <p role="status" className="text-center text-gray-600 empty:hidden">
+        <PillButton variant="secondary" onClick={copy}>
+          {copyState === "copied" ? "Copied" : "Copy report"}
+        </PillButton>
+        <p role="status" className="text-center text-neutral-600 empty:hidden">
           {copyState === "copied" && "Paste it into WhatsApp and fill in the blanks."}
           {copyState === "blocked" && "Copying is blocked. The report is selected, so copy it by hand."}
         </p>
@@ -148,13 +150,13 @@ export function SavedReports({ hideId }: { hideId?: string }) {
   return (
     <section className="rounded-[28px] bg-white p-6">
       <h2 className="text-xl font-semibold">Earlier tests on this phone</h2>
-      <ul className="mt-2 divide-y divide-gray-200">
+      <ul className="mt-2 divide-y divide-neutral-200">
         {reports.map((report) => (
           <li key={report.id}>
             <details className="py-4">
               <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden">
                 <span className="block font-medium">{reportHeadline(report)}</span>
-                <span className="mt-1 block text-gray-600">{formatDateTime(new Date(report.testedAt))}</span>
+                <span className="mt-1 block text-neutral-600">{formatDateTime(new Date(report.testedAt))}</span>
               </summary>
               <div className="mt-2">
                 <ReportCard report={report} onDelete={() => deleteReport(report.id)} />
