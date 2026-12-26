@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { CallScreen } from "@/src/components/call-screen";
 import { ChoiceButtons } from "@/src/components/choice-buttons";
 import { FaultReportCard, SavedReports, useSavedReports } from "@/src/components/fault-report";
+import { PillButton } from "@/src/components/pill-button";
 import { phoneReportsMobileData, runChecks } from "@/src/utils/checks";
 import type { CheckName } from "@/src/utils/checks";
 import { deleteReport, formatDateTime, saveReport } from "@/src/utils/report";
@@ -19,7 +21,14 @@ import {
 import type { CheckResults, Light, NearRouter, Network } from "@/src/utils/verdict";
 
 // "latest" shows the newest report, or the question when there isn't one yet.
-type Step = "latest" | "question" | "testing";
+type Step = "latest" | "question" | "testing" | "calling";
+// The free server sleeps when idle, so wake it while the person is still reading.
+function wakeCallServer() {
+  const url = process.env.NEXT_PUBLIC_BACKEND_WS_URL;
+  if (!url) return;
+  fetch(new URL("/", url.replace(/^ws/, "http")), { mode: "no-cors", cache: "no-store" }).catch(() => {});
+}
+
 type Progress = Partial<Record<CheckName, "running" | "done">>;
 
 const NETWORK_OPTIONS: { value: Network; label: string }[] = [
@@ -84,6 +93,10 @@ export default function HomePage() {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const isFirstRender = useRef(true);
 
+  const [callNotice, setCallNotice] = useState<string>();
+
+  useEffect(wakeCallServer, []);
+
   // Each step replaces the last, so bring the reader back to the top of it.
   useEffect(() => {
     if (isFirstRender.current) {
@@ -131,12 +144,25 @@ export default function HomePage() {
     if (report) saveReport({ ...report, ...change });
   };
 
-  const verdict = report && VERDICT_TEXT[getVerdict(report)];
+  const verdictCode = report && getVerdict(report);
+  const verdict = verdictCode && VERDICT_TEXT[verdictCode];
   const asksIfNearRouter =
     report?.network === "home-wifi" &&
     report.checks?.internet === "passed" &&
     report.checks.dns !== "failed" &&
     isSlow(report.checks.speed);
+
+  if (step === "calling") {
+    return (
+      <CallScreen
+        verdict={verdictCode}
+        onEnd={(notice) => {
+          setCallNotice(notice);
+          setStep("latest");
+        }}
+      />
+    );
+  }
 
   return (
     <main className="min-h-dvh bg-gray-50 px-4 py-8 font-sans text-base text-gray-900">
@@ -245,6 +271,16 @@ export default function HomePage() {
                 Test again
               </button>
             </section>
+            <p role="status" className="font-medium">{callNotice}</p>
+            <PillButton
+              variant="secondary"
+              onClick={() => {
+                setCallNotice(undefined);
+                setStep("calling");
+              }}
+            >
+              Talk to ARIA
+            </PillButton>
             <FaultReportCard
               key={report.id}
               report={report}
