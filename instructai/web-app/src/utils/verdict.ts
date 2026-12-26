@@ -127,8 +127,8 @@ export const VERDICT_TEXT: Record<VerdictCode, VerdictText> = {
     next: "Restart your router and test again. If it keeps happening, tell your provider that DNS lookups are failing.",
   },
   "network-unconfirmed": {
-    headline: "The internet works on this phone, but we don't know if that's your home wifi.",
-    next: "Look for the wifi symbol at the top of your phone. If you see it, choose home wifi and test again.",
+    headline: "I couldn't confirm which network you're on.",
+    next: "The internet works on this phone, but that may not be your home wifi. Answer the question below.",
   },
   "speed-unknown": {
     headline: "Your internet is connected, but we couldn't measure its speed.",

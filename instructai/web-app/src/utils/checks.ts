@@ -17,7 +17,8 @@ const MIN_SPEED_BYTES = 50_000;
 
 // Reached by number, so these work even when DNS is broken.
 const INTERNET_URLS = ["https://1.1.1.1/cdn-cgi/trace", "https://8.8.8.8/"];
-const ROUTER_URLS = ["http://192.168.1.1/", "http://192.168.0.1/"];
+// The usual home router addresses, tried all at once. 192.168.29.1 is JioFiber.
+const ROUTER_URLS = ["http://192.168.1.1/", "http://192.168.0.1/", "http://192.168.29.1/"];
 const SPEED_URL = "/speed-test.bin";
 
 function randomId(): string {
@@ -117,6 +118,13 @@ async function checkSpeed(): Promise<SpeedBand> {
     if (mbps !== null) speeds.push(mbps);
   }
   return speeds.length ? toSpeedBand(median(speeds)) : "couldnt-test";
+}
+
+// True only when the browser itself says so. Android Chrome can tell; iPhones
+// can't, and there we go by what the person said.
+export function phoneReportsMobileData(): boolean {
+  const { connection } = navigator as Navigator & { connection?: { type?: string } };
+  return connection?.type === "cellular";
 }
 
 export async function runChecks(onProgress: CheckProgress = () => {}): Promise<CheckResults> {

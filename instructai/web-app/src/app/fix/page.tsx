@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChoiceButtons } from "@/src/components/choice-buttons";
 import { FaultReportCard, SavedReports } from "@/src/components/fault-report";
-import { runChecks } from "@/src/utils/checks";
+import { phoneReportsMobileData, runChecks } from "@/src/utils/checks";
 import type { CheckName } from "@/src/utils/checks";
 import { deleteReport, saveReport } from "@/src/utils/report";
 import type { FaultReport } from "@/src/utils/report";
@@ -36,6 +36,11 @@ const LIGHT_OPTIONS: { value: Light; label: string }[] = [
 
 const NEAR_OPTIONS: { value: NearRouter; label: string }[] = [
   { value: "yes", label: "Yes" },
+  { value: "no", label: "No" },
+];
+
+const WIFI_SYMBOL_OPTIONS: { value: "yes" | "no"; label: string }[] = [
+  { value: "yes", label: "Yes, test again" },
   { value: "no", label: "No" },
 ];
 
@@ -86,19 +91,24 @@ export default function FixPage() {
     headingRef.current?.focus();
   }, [step]);
 
-  const start = async () => {
-    if (!network) return;
+  const start = async (chosen: Network) => {
+    setNetwork(chosen);
+    let confirmed = chosen;
     let checks: CheckResults | null = null;
     // On mobile data the tests would describe the wrong network.
-    if (network !== "mobile-data") {
+    if (chosen !== "mobile-data") {
+      let onMobileData = phoneReportsMobileData();
       setProgress({});
       setStep("testing");
       checks = await runChecks((name, state) => setProgress((current) => ({ ...current, [name]: state })));
+      // Phones can switch networks by themselves, so look again at the end.
+      onMobileData ||= phoneReportsMobileData();
+      if (onMobileData) confirmed = "unconfirmed";
     }
     const finished: FaultReport = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       testedAt: new Date().toISOString(),
-      network,
+      network: confirmed,
       checks,
       light: "cant-tell",
       nearRouter: "unanswered",
@@ -146,7 +156,7 @@ export default function FixPage() {
               />
               <button
                 type="button"
-                onClick={start}
+                onClick={() => network && start(network)}
                 disabled={!network}
                 className="mt-6 min-h-14 w-full touch-manipulation rounded-xl bg-indigo-600 px-4 text-lg font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-gray-300 disabled:text-gray-600"
               >
@@ -195,6 +205,18 @@ export default function FixPage() {
               </div>
               <ResultRows network={report.network} checks={report.checks} />
               <div className="mt-6 space-y-6">
+                {report.network === "unconfirmed" && (
+                  <ChoiceButtons
+                    question="Can you see the wifi symbol at the top of your phone?"
+                    options={WIFI_SYMBOL_OPTIONS}
+                    selected={null}
+                    onSelect={(answer) =>
+                      answer === "yes"
+                        ? start("home-wifi")
+                        : updateReport({ network: "mobile-data", checks: null })
+                    }
+                  />
+                )}
                 <ChoiceButtons
                   question="Is any light on your router red?"
                   options={LIGHT_OPTIONS}
