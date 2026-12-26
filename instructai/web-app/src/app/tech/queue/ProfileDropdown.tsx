@@ -13,7 +13,7 @@ export default function ProfileDropdown() {
     const supabase = createClient()
     await supabase.auth.signOut()
     router.refresh()
-    router.push('/')
+    router.push('/tech')
   }
 
   return (
