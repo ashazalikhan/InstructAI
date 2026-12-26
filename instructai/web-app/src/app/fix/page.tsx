@@ -1,0 +1,215 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { ChoiceButtons } from "@/src/components/choice-buttons";
+import { runChecks } from "@/src/utils/checks";
+import type { CheckName } from "@/src/utils/checks";
+import {
+  CHECK_LABEL,
+  getVerdict,
+  isSlow,
+  NETWORK_LABEL,
+  ROUTER_LABEL,
+  SPEED_LABEL,
+  VERDICT_TEXT,
+} from "@/src/utils/verdict";
+import type { CheckResults, Light, NearRouter, Network, VerdictInput } from "@/src/utils/verdict";
+
+type Step = "start" | "testing" | "results";
+type Progress = Partial<Record<CheckName, "running" | "done">>;
+
+const NETWORK_OPTIONS: { value: Network; label: string }[] = [
+  { value: "home-wifi", label: "Yes, I'm on my home wifi" },
+  { value: "mobile-data", label: "No, I'm on mobile data" },
+  { value: "unconfirmed", label: "Not sure" },
+];
+
+const LIGHT_OPTIONS: { value: Light; label: string }[] = [
+  { value: "red", label: "Red" },
+  { value: "green", label: "Green" },
+  { value: "off", label: "Off" },
+  { value: "cant-tell", label: "Can't tell" },
+];
+
+const NEAR_OPTIONS: { value: NearRouter; label: string }[] = [
+  { value: "yes", label: "Yes" },
+  { value: "no", label: "No" },
+];
+
+const TESTING_ROWS: { name: CheckName; label: string }[] = [
+  { name: "internet", label: "Reaching the internet" },
+  { name: "dns", label: "Finding a website by name" },
+  { name: "speed", label: "Measuring the speed" },
+];
+
+function ResultRows({ network, checks }: { network: Network; checks: CheckResults | null }) {
+  const offline = checks?.internet === "failed";
+  const rows = [["Phone was on", NETWORK_LABEL[network]]];
+  if (checks) {
+    rows.push(
+      ["Internet", CHECK_LABEL[checks.internet]],
+      ["Website names (DNS)", offline ? "not tested" : CHECK_LABEL[checks.dns]],
+      ["Speed", offline ? "not tested" : SPEED_LABEL[checks.speed]],
+    );
+    if (checks.router !== "not-needed") rows.push(["Router", ROUTER_LABEL[checks.router]]);
+  }
+  return (
+    <dl className="mt-5 divide-y divide-gray-200 border-t border-gray-200">
+      {rows.map(([label, value]) => (
+        <div key={label} className="flex justify-between gap-4 py-2.5">
+          <dt className="text-gray-600">{label}</dt>
+          <dd className="text-right font-medium text-gray-900">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export default function FixPage() {
+  const [step, setStep] = useState<Step>("start");
+  const [network, setNetwork] = useState<Network | null>(null);
+  const [progress, setProgress] = useState<Progress>({});
+  const [report, setReport] = useState<VerdictInput | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const isFirstRender = useRef(true);
+
+  // Each step replaces the last, so bring the reader back to the top of it.
+  useEffect(() => {
+    if (isFirstRender.current) {
+      isFirstRender.current = false;
+      return;
+    }
+    window.scrollTo(0, 0);
+    headingRef.current?.focus();
+  }, [step]);
+
+  const start = async () => {
+    if (!network) return;
+    let checks: CheckResults | null = null;
+    // On mobile data the tests would describe the wrong network.
+    if (network !== "mobile-data") {
+      setProgress({});
+      setStep("testing");
+      checks = await runChecks((name, state) => setProgress((current) => ({ ...current, [name]: state })));
+    }
+    const finished: VerdictInput = {
+      network,
+      checks,
+      light: "cant-tell",
+      nearRouter: "unanswered",
+    };
+    setReport(finished);
+    setStep("results");
+  };
+
+  const updateReport = (change: Partial<VerdictInput>) => {
+    if (!report) return;
+    setReport({ ...report, ...change });
+  };
+
+  const verdict = report && VERDICT_TEXT[getVerdict(report)];
+  const asksIfNearRouter =
+    report?.network === "home-wifi" &&
+    report.checks?.internet === "passed" &&
+    report.checks.dns !== "failed" &&
+    isSlow(report.checks.speed);
+
+  return (
+    <main className="min-h-dvh bg-gray-50 px-4 py-8 font-sans text-base text-gray-900">
+      <div className="mx-auto max-w-md space-y-4">
+        {step === "start" && (
+          <>
+            <section className="rounded-3xl bg-white p-5 shadow-sm">
+              <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold outline-none">
+                Is it your wifi or your provider?
+              </h1>
+              <p className="mb-6 mt-2 text-gray-600">
+                Test your home internet from this phone. It usually takes under a minute.
+              </p>
+              <ChoiceButtons
+                question="Are you on your home wifi?"
+                hint="Look for the wifi symbol at the top of your phone."
+                options={NETWORK_OPTIONS}
+                selected={network}
+                onSelect={setNetwork}
+                columns={1}
+              />
+              <button
+                type="button"
+                onClick={start}
+                disabled={!network}
+                className="mt-6 min-h-14 w-full touch-manipulation rounded-xl bg-indigo-600 px-4 text-lg font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-gray-300 disabled:text-gray-600"
+              >
+                Start
+              </button>
+              {network !== "mobile-data" && (
+                <p className="mt-3 text-sm text-gray-600">The speed test downloads about 3MB.</p>
+              )}
+            </section>
+          </>
+        )}
+
+        {step === "testing" && (
+          <section className="rounded-3xl bg-white p-5 shadow-sm">
+            <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold outline-none">
+              Testing your internet
+            </h1>
+            <p className="mt-2 text-gray-600">Keep this page open and the screen on.</p>
+            <ul className="mt-5 space-y-4" aria-live="polite">
+              {TESTING_ROWS.map(({ name, label }) => (
+                <li key={name} className="flex justify-between gap-4">
+                  <span>{label}</span>
+                  <span className={progress[name] === "running" ? "font-medium text-indigo-700" : "text-gray-600"}>
+                    {progress[name] === "done" ? "Done" : progress[name] === "running" ? "Testing" : "Waiting"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {progress.router === "running" && (
+              <p className="mt-5 rounded-xl bg-indigo-50 p-3 text-indigo-900">
+                Trying to reach your router. If your browser asks to connect to devices on your local network, tap Allow.
+              </p>
+            )}
+          </section>
+        )}
+
+        {step === "results" && report && verdict && (
+          <>
+            <section className="rounded-3xl bg-white p-5 shadow-sm">
+              <div aria-live="polite">
+                <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold leading-8 outline-none">
+                  {verdict.headline}
+                </h1>
+                <p className="mt-3 text-gray-700">{verdict.next}</p>
+              </div>
+              <ResultRows network={report.network} checks={report.checks} />
+              <div className="mt-6 space-y-6">
+                <ChoiceButtons
+                  question="Is any light on your router red?"
+                  options={LIGHT_OPTIONS}
+                  selected={report.light}
+                  onSelect={(light) => updateReport({ light })}
+                />
+                {asksIfNearRouter && (
+                  <ChoiceButtons
+                    question="Are you next to the router?"
+                    options={NEAR_OPTIONS}
+                    selected={report.nearRouter}
+                    onSelect={(nearRouter) => updateReport({ nearRouter })}
+                  />
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setStep("start")}
+                className="mt-6 min-h-12 w-full touch-manipulation rounded-xl border border-indigo-600 px-4 font-semibold text-indigo-700 hover:bg-indigo-50"
+              >
+                Test again
+              </button>
+            </section>
+          </>
+        )}
+      </div>
+    </main>
+  );
+}
