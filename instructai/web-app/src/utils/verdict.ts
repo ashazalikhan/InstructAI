@@ -105,49 +105,51 @@ export function getVerdict({ network, checks, light, nearRouter }: VerdictInput)
 
 export type VerdictText = { headline: string; next: string };
 
+// ARIA says these to the person, so: no technical words, and about 20 words at most.
+// They only phrase the verdict. The report for the provider has its own wording.
 export const VERDICT_TEXT: Record<VerdictCode, VerdictText> = {
   "line-down": {
-    headline: "Your internet line looks down. This is probably your provider's side, not your wifi.",
-    next: "Check that the thin fibre cable is pushed in firmly at the router. If it is, report the fault to your provider.",
+    headline: "Your internet connection looks down. That's usually your provider's side, not your wifi.",
+    next: "Check that the thin cable is pushed firmly into your router. If it is, send your provider the report.",
   },
   "home-line-not-tested": {
-    headline: "Your home internet wasn't tested, because this phone is on mobile data.",
-    next: "Look at your router and tell us about its lights below. If you can join your home wifi, do that and test again.",
+    headline: "I couldn't check your home internet, because this phone is using mobile data.",
+    next: "Tell me about your router's lights below. If you can join your home wifi, test again.",
   },
   "check-lights": {
-    headline: "This phone can't reach the internet, but we can't tell why yet.",
-    next: "Look at your router and tell us about its lights below. If they are all off, check that it has power.",
+    headline: "This phone can't get online, and I can't tell why yet.",
+    next: "Tell me about your router's lights below. If they're all off, check that it's plugged in.",
   },
   unknown: {
-    headline: "We couldn't finish the test, so there is no answer yet.",
-    next: "Keep this page open and the screen on, then test again.",
+    headline: "I couldn't finish checking, so I don't have an answer yet.",
+    next: "Keep this page open and your screen on, then test again.",
   },
   "dns-problem": {
-    headline: "The internet works, but website names aren't being found.",
-    next: "Restart your router and test again. If it keeps happening, tell your provider that DNS lookups are failing.",
+    headline: "Your internet works, but it's having trouble finding websites.",
+    next: "Turn your router off, wait 30 seconds and turn it on. If that doesn't help, send your provider the report.",
   },
   "network-unconfirmed": {
     headline: "I couldn't confirm which network you're on.",
-    next: "The internet works on this phone, but that may not be your home wifi. Answer the question below.",
+    next: "This phone is online, but maybe not through your home wifi. Please answer the question below.",
   },
   "speed-unknown": {
-    headline: "Your internet is connected, but we couldn't measure its speed.",
-    next: "Test again to measure the speed.",
+    headline: "You're connected, but I couldn't measure how fast it is.",
+    next: "Test again and I'll have another go.",
   },
   slow: {
     headline: "Your internet works, but it's slow where you are.",
-    next: "Tell us below if you're next to the router, so we can tell weak wifi from a slow line.",
+    next: "Are you next to your router? Tell me below, so I can narrow it down.",
   },
   "slow-move-closer": {
-    headline: "It's slow where you are. That could be weak wifi or a slow line.",
-    next: "Stand next to the router and test again. If it's fast there, the wifi signal is the problem.",
+    headline: "It's slow where you are. It could be weak wifi or a slow connection.",
+    next: "Stand next to your router and test again. If it's fast there, your wifi isn't reaching you well.",
   },
   "slow-line": {
-    headline: "It's slow even next to the router, so weak wifi probably isn't the cause.",
-    next: "Compare the speed with the plan you pay for. If it's well below that, report it to your provider.",
+    headline: "It's slow even next to your router, so weak wifi probably isn't the cause.",
+    next: "Compare it with the speed you pay for. If it's much slower, send your provider the report.",
   },
   "no-fault": {
-    headline: "No fault found right now. Your home internet is working.",
-    next: "If one device still has trouble, the problem may be that device. If the fault comes and goes, test again when it happens.",
+    headline: "I found no problem right now. Your home internet is working.",
+    next: "If only one device has trouble, it may be that device. If this comes back, test again then.",
   },
 };
