@@ -71,7 +71,7 @@ The full table is in [`verdict.ts`](instructai/web-app/src/utils/verdict.ts), an
 
 - A silent router is reported as "couldn't test", never "failed". The browser may simply have blocked the request.
 - If it can't confirm which network the phone is on, the report says so, and it won't blame the line unless a router light is red.
-- If the phone locks partway through, a cut-off test is not counted as a fault.
+- If the phone locks or you switch apps partway through, that test runs again when you come back. A cut-off test is never counted as a fault.
 - Speed is given as a range, such as "2 to 10 Mbps". A 1MB file is too small for an exact number.
 
 ## Talking to ARIA

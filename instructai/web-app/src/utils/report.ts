@@ -43,6 +43,7 @@ const FAULT_LINE: Record<VerdictCode, string> = {
   slow: "Slow internet",
   "slow-move-closer": "Slow internet away from the router, not yet tested next to it",
   "slow-line": "Slow internet even next to the router",
+  "faster-here": "Fast now, but slow in the test before this one",
   "weak-wifi": "Fast next to the router, slow away from it (weak wifi)",
   "no-fault": "No fault found at the time of this test",
 };

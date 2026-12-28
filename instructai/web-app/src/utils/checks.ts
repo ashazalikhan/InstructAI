@@ -1,7 +1,7 @@
 // The four tests. They run in the browser because only the user's phone is on
 // their network. Nothing here decides what the results mean: see verdict.ts.
 
-import type { CheckResult, CheckResults, RouterResult, SpeedBand } from "./verdict";
+import type { CheckResults, RouterResult, SpeedBand } from "./verdict";
 
 export type CheckName = keyof CheckResults;
 export type CheckProgress = (name: CheckName, state: "running" | "done") => void;
@@ -14,6 +14,10 @@ const SPEED_TIMEOUT_MS = 8000;
 const SPEED_RUNS = 3;
 // Too little data to call a cut-off download a measurement.
 const MIN_SPEED_BYTES = 50_000;
+// How often to start a test again when the person keeps leaving the page.
+const MAX_TRIES = 3;
+// A phone that was just unlocked needs a moment to get back on the wifi.
+const SETTLE_MS = 1500;
 
 // Reached by number, so these work even when DNS is broken.
 const INTERNET_URLS = ["https://1.1.1.1/cdn-cgi/trace", "https://8.8.8.8/"];
@@ -23,6 +27,47 @@ const SPEED_URL = "/speed-test.bin";
 
 function randomId(): string {
   return Math.random().toString(36).slice(2, 12);
+}
+
+function isHidden(): boolean {
+  return document.visibilityState === "hidden";
+}
+
+function pageShown(): Promise<void> {
+  return new Promise((resolve) => {
+    const onChange = () => {
+      if (isHidden()) return;
+      document.removeEventListener("visibilitychange", onChange);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", onChange);
+  });
+}
+
+// A locked phone or a switched app pauses the page, which looks like a fault. So
+// wait for the person to come back and run that test again, instead of giving up.
+// A good result counts either way. Returns null if they never stayed long enough.
+async function uninterrupted<Result>(
+  test: () => Promise<Result>,
+  isGood: (result: Result) => boolean = () => false,
+): Promise<Result | null> {
+  for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
+    const wasAway = isHidden();
+    if (wasAway) await pageShown();
+    if (wasAway || attempt > 0) await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+    let wasInterrupted = isHidden();
+    const onChange = () => {
+      if (isHidden()) wasInterrupted = true;
+    };
+    document.addEventListener("visibilitychange", onChange);
+    try {
+      const result = await test();
+      if (!wasInterrupted || isGood(result)) return result;
+    } finally {
+      document.removeEventListener("visibilitychange", onChange);
+    }
+  }
+  return null;
 }
 
 // Resolves if anything answers. We can't read the reply, and don't need to.
@@ -114,7 +159,7 @@ export function median(values: number[]): number {
 async function checkSpeed(): Promise<SpeedBand> {
   const speeds: number[] = [];
   for (let run = 0; run < SPEED_RUNS; run++) {
-    const mbps = await measureDownload();
+    const mbps = await uninterrupted(measureDownload);
     if (mbps !== null) speeds.push(mbps);
   }
   return speeds.length ? toSpeedBand(median(speeds)) : "couldnt-test";
@@ -127,46 +172,40 @@ export function phoneReportsMobileData(): boolean {
   return connection?.type === "cellular";
 }
 
+type Reach = { byNumber: boolean; byName: boolean };
+
+async function reachInternet(): Promise<Reach> {
+  const [byNumber, firstLookup] = await Promise.all([
+    anyAnswers(INTERNET_URLS, REACH_TIMEOUT_MS),
+    nameLookupWorks(),
+  ]);
+  // Look up a second name before calling DNS broken.
+  return { byNumber, byName: firstLookup || (byNumber && (await nameLookupWorks())) };
+}
+
 export async function runChecks(onProgress: CheckProgress = () => {}): Promise<CheckResults> {
-  // A locked phone or a switched app pauses the page, which looks like a fault.
-  let interrupted = document.visibilityState === "hidden";
-  const onVisibility = () => {
-    if (document.visibilityState === "hidden") interrupted = true;
-  };
-  document.addEventListener("visibilitychange", onVisibility);
-
-  try {
-    onProgress("internet", "running");
-    onProgress("dns", "running");
-    const [byNumber, firstLookup] = await Promise.all([
-      anyAnswers(INTERNET_URLS, REACH_TIMEOUT_MS),
-      nameLookupWorks(),
-    ]);
-    // Look up a second name before calling DNS broken.
-    const byName = firstLookup || (byNumber && (await nameLookupWorks()));
-    // Reaching a site by name proves the internet works too.
-    const online = byNumber || byName;
-    const failed: CheckResult = interrupted ? "couldnt-test" : "failed";
-    const internet: CheckResult = online ? "passed" : failed;
-    // With no internet there is nothing to look names up with.
-    const dns: CheckResult = byName ? "passed" : online ? failed : "couldnt-test";
-    onProgress("internet", "done");
-    onProgress("dns", "done");
-
-    if (!online) {
-      onProgress("speed", "done");
-      onProgress("router", "running");
-      const router = await checkRouter();
-      onProgress("router", "done");
-      return { internet, dns, speed: "couldnt-test", router };
-    }
-
-    onProgress("router", "done");
-    onProgress("speed", "running");
-    const measured = await checkSpeed();
-    onProgress("speed", "done");
-    return { internet, dns, speed: interrupted ? "couldnt-test" : measured, router: "not-needed" };
-  } finally {
-    document.removeEventListener("visibilitychange", onVisibility);
+  onProgress("internet", "running");
+  onProgress("dns", "running");
+  const reach = await uninterrupted(reachInternet, ({ byName }) => byName);
+  onProgress("internet", "done");
+  onProgress("dns", "done");
+  if (!reach) {
+    return { internet: "couldnt-test", dns: "couldnt-test", speed: "couldnt-test", router: "couldnt-test" };
   }
+
+  // Reaching a site by name proves the internet works too.
+  if (!reach.byNumber && !reach.byName) {
+    onProgress("speed", "done");
+    onProgress("router", "running");
+    const router = await uninterrupted(checkRouter, (result) => result === "answered");
+    onProgress("router", "done");
+    // With no internet there is nothing to look names up with.
+    return { internet: "failed", dns: "couldnt-test", speed: "couldnt-test", router: router ?? "couldnt-test" };
+  }
+
+  onProgress("router", "done");
+  onProgress("speed", "running");
+  const speed = await checkSpeed();
+  onProgress("speed", "done");
+  return { internet: "passed", dns: reach.byName ? "passed" : "failed", speed, router: "not-needed" };
 }
