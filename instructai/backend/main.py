@@ -5,6 +5,8 @@ import base64
 import asyncio
 import ipaddress
 import time
+from dataclasses import dataclass, field
+from uuid import uuid4
 
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
@@ -34,14 +36,26 @@ WS_MESSAGE_RATE_WINDOW_S = 10.0
 MAX_AUDIO_BYTES_PER_SECOND = 64_000
 
 # Calls need no login, so these limits are what protects the Gemini key.
+# The three read from the environment can be raised on Render without a code change.
 MAX_CALL_SECONDS = 180
-MAX_CALLS_AT_ONCE = 5
-MAX_CALLS_PER_ADDRESS = 5
+MAX_CALLS_AT_ONCE = int(os.getenv("MAX_CALLS_AT_ONCE") or 5)
+MAX_CALLS_AT_ONCE_PER_ADDRESS = int(os.getenv("MAX_CALLS_AT_ONCE_PER_ADDRESS") or 1)
+MAX_CALLS_PER_ADDRESS = int(os.getenv("MAX_CALLS_PER_ADDRESS") or 5)
 CALLS_PER_ADDRESS_WINDOW_S = 3600
 
+
+@dataclass(eq=False)
+class Call:
+    address: str
+    client_id: str  # The browser tab.
+    call_id: str  # A tab that reconnects to the same call sends the same one.
+    replaced: asyncio.Event = field(default_factory=asyncio.Event)
+
+
 # Kept in memory, so this only works with a single server process.
-_live_calls: dict[str, tuple[str | None, WebSocket]] = {}
-_recent_calls: dict[str, list[float]] = {}
+_live_calls: dict[str, Call] = {}  # By client_id.
+_call_deadlines: dict[tuple[str, str], float] = {}  # By client_id and call_id.
+_recent_calls: dict[str, list[float]] = {}  # By address.
 
 app = FastAPI(title="InstructAI Backend")
 
@@ -215,7 +229,7 @@ def caller_address(websocket: WebSocket) -> str:
     return str(address)
 
 
-def claim_call(address: str, client_id: str | None, websocket: WebSocket) -> str | None:
+def claim_call(call: Call) -> str | None:
     """Reserve a place for this call, or return the reason it was refused."""
     now = time.monotonic()
     for known in list(_recent_calls):
@@ -224,17 +238,29 @@ def claim_call(address: str, client_id: str | None, websocket: WebSocket) -> str
         ]
         if not _recent_calls[known]:
             del _recent_calls[known]
+    for known, deadline in list(_call_deadlines.items()):
+        if now >= deadline:
+            del _call_deadlines[known]
 
-    current = _live_calls.get(address)
-    if current is not None and (client_id is None or current[0] != client_id):
+    # A tab takes over its own call, so it never blocks itself.
+    others = [live for live in _live_calls.values() if live.client_id != call.client_id]
+    if sum(live.address == call.address for live in others) >= MAX_CALLS_AT_ONCE_PER_ADDRESS:
         return "already_on_call"
-    if current is None and len(_live_calls) >= MAX_CALLS_AT_ONCE:
+    if len(others) >= MAX_CALLS_AT_ONCE:
         return "busy"
-    if len(_recent_calls.get(address, [])) >= MAX_CALLS_PER_ADDRESS:
-        return "hourly_limit"
 
-    _live_calls[address] = (client_id, websocket)
-    _recent_calls.setdefault(address, []).append(now)
+    # Reconnecting carries on the same call: no extra time, and not counted again.
+    key = (call.client_id, call.call_id)
+    if key not in _call_deadlines:
+        if len(_recent_calls.get(call.address, [])) >= MAX_CALLS_PER_ADDRESS:
+            return "hourly_limit"
+        _recent_calls.setdefault(call.address, []).append(now)
+        _call_deadlines[key] = now + MAX_CALL_SECONDS
+
+    previous = _live_calls.get(call.client_id)
+    if previous is not None:
+        previous.replaced.set()
+    _live_calls[call.client_id] = call
     return None
 
 
@@ -255,29 +281,26 @@ async def websocket_endpoint(
     websocket: WebSocket,
     verdict: str | None = Query(None),
     client_id: str | None = Query(None, max_length=64),
+    call_id: str | None = Query(None, max_length=64),
 ):
     # Browsers always send an origin, so a missing one isn't our page.
     if websocket.headers.get("origin") not in ALLOWED_ORIGINS:
         await websocket.close(code=1008)
         return
 
-    address = caller_address(websocket)
+    call = Call(caller_address(websocket), client_id or uuid4().hex, call_id or uuid4().hex)
     await websocket.accept()
 
-    # The same page reconnecting takes over its own call.
-    previous = _live_calls.get(address)
-    refused = claim_call(address, client_id, websocket)
+    refused = claim_call(call)
     if refused:
         await end_call(websocket, refused)
         return
-    call_deadline = time.monotonic() + MAX_CALL_SECONDS
+    seconds_left = _call_deadlines[(call.client_id, call.call_id)] - time.monotonic()
 
-    try:
-        if previous is not None:
-            try:
-                await previous[1].close(code=1000, reason="Replaced by a new session")
-            except RuntimeError:
-                pass  # It had already closed.
+    async def run_call():
+        await websocket.send_text(
+            json.dumps({"type": "started", "seconds_left": round(seconds_left)})
+        )
         print("Backend: iPhone connected.")
         active_prompt = build_prompt(verdict)
         wake_up_prompt = HOUSEHOLD_WAKE_UP_PROMPT
@@ -295,13 +318,11 @@ async def websocket_endpoint(
         consecutive_fast_redials = 0
         session_resumption_handle: str | None = None
         wake_up_sent_this_connection = False
+        camera_off = False
 
         while True:
             if websocket.client_state is not WebSocketState.CONNECTED:
                 print("Backend: phone gone, stopping session.")
-                break
-            if time.monotonic() >= call_deadline:
-                await end_call(websocket, "time_up")
                 break
 
             loop_iteration_start = time.monotonic()
@@ -339,12 +360,17 @@ async def websocket_endpoint(
                     first_frame_received = False
                     
                     async def receive_from_phone():
-                        nonlocal first_frame_received, wake_up_sent_this_connection
+                        nonlocal first_frame_received, camera_off
                         message_times: list[float] = []
                         audio_byte_samples: list[tuple[float, int]] = []
                         last_accepted_frame_time = 0.0
                         bypass_interval_for_next_frame = False
                         try:
+                            if camera_off and not wake_up_sent_this_connection:
+                                # The last session dropped before ARIA spoke, so ask again.
+                                await session.send_realtime_input(
+                                    text=ALLOWED_COMMANDS["no_camera"]
+                                )
                             while True:
                                 message = await websocket.receive()
 
@@ -441,14 +467,14 @@ async def websocket_endpoint(
                                                         command_name
                                                     )
                                                     if prompt:
+                                                        if command_name == "no_camera":
+                                                            camera_off = True
                                                         print(
                                                             f"Backend: Received command: {command_name}"
                                                         )
                                                         await session.send_realtime_input(
                                                             text=prompt
                                                         )
-                                                        if command_name == "no_camera":
-                                                            wake_up_sent_this_connection = True
 
                                             elif msg_type == "frame_meta":
                                                 if json_msg.get("verify") is True:
@@ -584,7 +610,7 @@ async def websocket_endpoint(
                                                     }
                                                 )
                                             )
-                                            if first_frame_received:
+                                            if first_frame_received or camera_off:
                                                 wake_up_sent_this_connection = True
     
                                 if server_content.turn_complete:
@@ -609,21 +635,16 @@ async def websocket_endpoint(
                     task_a = asyncio.create_task(receive_from_phone())
                     task_b = asyncio.create_task(receive_from_google())
     
-                    done, pending = await asyncio.wait(
-                        [task_a, task_b],
-                        timeout=max(0.0, call_deadline - time.monotonic()),
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    
-                    for task in pending:
-                        task.cancel()
-                    if pending:
-                        await asyncio.gather(*pending, return_exceptions=True)
-
-                    if not done:
-                        print("Backend: call reached its time limit.")
-                        await end_call(websocket, "time_up")
-                        break
+                    try:
+                        done, _ = await asyncio.wait(
+                            [task_a, task_b],
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                    finally:
+                        # Also runs when the whole call is cancelled at its time limit.
+                        task_a.cancel()
+                        task_b.cancel()
+                        await asyncio.gather(task_a, task_b, return_exceptions=True)
 
                     phone_disconnected = (
                         task_a in done
@@ -680,7 +701,31 @@ async def websocket_endpoint(
                     min(consecutive_gemini_failures - 1, len(GEMINI_RETRY_DELAYS) - 1)
                 ]
                 await asyncio.sleep(delay)
+
+    talking = asyncio.create_task(run_call())
+    replaced = asyncio.create_task(call.replaced.wait())
+    try:
+        done, _ = await asyncio.wait(
+            [talking, replaced],
+            timeout=seconds_left,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
     finally:
-        current = _live_calls.get(address)
-        if current is not None and current[1] is websocket:
-            del _live_calls[address]
+        # Free the place first: closing can be slow when the phone has vanished.
+        if _live_calls.get(call.client_id) is call:
+            del _live_calls[call.client_id]
+        talking.cancel()
+        replaced.cancel()
+
+    if not done:
+        print("Backend: call reached its time limit.")
+        await end_call(websocket, "time_up")
+    elif replaced in done:
+        try:
+            await websocket.close(code=1000, reason="Replaced by a new session")
+        except (RuntimeError, WebSocketDisconnect):
+            pass  # It had already closed.
+
+    outcome, _ = await asyncio.gather(talking, replaced, return_exceptions=True)
+    if isinstance(outcome, Exception):
+        logging.warning("Call stopped early: %s: %s", type(outcome).__name__, outcome)
