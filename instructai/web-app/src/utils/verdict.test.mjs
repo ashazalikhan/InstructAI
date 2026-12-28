@@ -1,7 +1,7 @@
 // Run with: npm test
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getVerdict, VERDICT_TEXT } from "./verdict.ts";
+import { getVerdict, lightCanHelp, VERDICT_TEXT } from "./verdict.ts";
 import { median, toSpeedBand } from "./checks.ts";
 
 const good = { internet: "passed", dns: "passed", speed: "30-plus", router: "not-needed" };
@@ -51,6 +51,12 @@ for (const [name, input, expected] of rows) {
 test("every verdict is reached by a row, and has its own words", () => {
   const reached = new Set(rows.map(([, , expected]) => expected));
   assert.deepEqual([...reached].sort(), Object.keys(VERDICT_TEXT).sort());
+});
+
+test("the light is only asked about when it can change the answer", () => {
+  assert.equal(lightCanHelp({ network: "mobile-data", checks: null }), true);
+  assert.equal(lightCanHelp({ network: "home-wifi", checks: offline }), true);
+  assert.equal(lightCanHelp({ network: "home-wifi", checks: { ...offline, internet: "passed" } }), false);
 });
 
 test("an unconfirmed network only blames the line when a light is red", () => {
