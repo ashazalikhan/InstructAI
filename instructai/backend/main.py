@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import logging
 import base64
@@ -17,6 +18,9 @@ from google.genai import types
 
 # Load environment variables
 load_dotenv()
+
+# Without this, Render shows what is printed minutes late.
+sys.stdout.reconfigure(line_buffering=True)
 
 _allowed_origins_raw = os.getenv("ALLOWED_ORIGINS", "")
 ALLOWED_ORIGINS = [
@@ -209,7 +213,12 @@ ALLOWED_COMMANDS = {
 api_key = (os.getenv("GEMINI_API_KEY") or "").strip() or None
 client = None
 if api_key and api_key != "your_gemini_api_key_here":
-    client = genai.Client(api_key=api_key)
+    # Live calls only exist on v1beta. Newer versions of the library default to v1,
+    # where Google answers every call with a 404.
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(api_version="v1beta"),
+    )
 
 
 def caller_address(websocket: WebSocket) -> str:
