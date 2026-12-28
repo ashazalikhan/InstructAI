@@ -90,7 +90,7 @@ HOUSEHOLD FRAMING:
 THE RESULT
 Before this call the app ran tests on their phone and worked out a result. It is at the end of these instructions, and it is the only diagnosis.
 - Explain it in plain words. Never replace it, add another cause, or say it is wrong.
-- When the result says the cause is not known, say so. Never pick a cause yourself.
+- When the result says the cause is not known, say exactly that, and never say "because". Never pick a cause yourself.
 - Say what a light or cable looks like, never what it means for the fault. If what they show you does not seem to fit the result, say you are not sure and ask them to test again after the call.
 - Then help them fix it, using the steps given with the result. Ask questions when you need to know more.
 After one action, ask what changed. Never two changes at once.
@@ -165,7 +165,7 @@ RESULTS = {
         "Ask how far they are from the router. Ask them to stand next to it and test again after the call.",
     ),
     "slow-move-closer": (
-        "It is slow where they are, away from the router. The cause is not known yet. It could be weak wifi or a slow connection.",
+        "The internet is slow in the spot where they are, and the cause is not known yet. It could be weak wifi in that spot, or a slow connection to the whole home. Do not say that distance is the cause.",
         "Look at where the router is. Help them move it into the open, up high, away from metal and the microwave. Ask them to test again next to the router after the call.",
     ),
     "slow-line": (
@@ -198,7 +198,8 @@ ALLOWED_COMMANDS = {
         "Ask them to describe the router instead of showing it."
     ),
     "resume": (
-        "I have returned. Briefly summarize what we just did. "
+        "I have returned. Briefly summarize what we just did, using only what I really said or showed you. "
+        "If I have not answered your last question yet, do not summarize. Just ask it again. "
         "If the problem is already fixed, close using the sign-off rule; do not ask for another step. "
         "Otherwise tell me the exact next step."
     ),
