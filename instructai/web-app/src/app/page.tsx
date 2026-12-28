@@ -151,7 +151,7 @@ export default function HomePage() {
   if (step === "question") {
     return (
       <SplitStage
-        whiteHeight="calc(100% - clamp(48px, 100% - 505px, 88px))"
+        whiteHeight="100%"
         white={
           <div className="px-6 pb-6">
             <div className="flex min-h-14 items-center justify-between pt-1">
@@ -182,11 +182,6 @@ export default function HomePage() {
             </div>
             {network !== "mobile-data" && <p className="mt-3 text-center text-neutral-600">Uses about 3MB of data.</p>}
           </div>
-        }
-        black={
-          <p className="flex h-full items-center px-6 text-[26px] font-medium leading-tight tracking-[-0.02em] text-neutral-400">
-            or your provider?
-          </p>
         }
       />
     );
@@ -271,7 +266,7 @@ export default function HomePage() {
 
   return (
     <main className="min-h-dvh bg-page text-lg text-neutral-900">
-      <div className="mx-auto max-w-[420px] pb-36">
+      <div className="mx-auto min-h-dvh max-w-[420px] bg-white pb-36">
         <SplitResult code={verdictCode} text={verdict} headingRef={headingRef}>
           {callNotice && (
             <p role="status" className="rounded-3xl bg-page px-5 py-4 font-medium">
@@ -319,7 +314,7 @@ export default function HomePage() {
             </PillButton>
           </ReportCard>
         </SplitResult>
-        <div className="space-y-3 p-4">
+        <div className="space-y-8 px-6">
           <p className="text-center text-neutral-600">Tested {formatDateTime(new Date(report.testedAt))}</p>
           <SavedReports hideId={report.id} />
         </div>

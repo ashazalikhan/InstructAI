@@ -150,7 +150,7 @@ export const VERDICT_TEXT: Record<VerdictCode, VerdictText> = {
   },
   slow: {
     headline: "Your internet works, but it's slow where you are.",
-    next: "Are you next to your router? Tell me below, so I can narrow it down.",
+    next: "Answer one question and I can narrow it down.",
   },
   "slow-move-closer": {
     headline: "It's slow where you are. It could be weak wifi or a slow connection.",

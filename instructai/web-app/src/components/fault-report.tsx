@@ -10,6 +10,7 @@ import {
   formatDateTime,
   getSavedReports,
   getServerReports,
+  isForProvider,
   reportHeadline,
   subscribeToReports,
 } from "@/src/utils/report";
@@ -90,8 +91,23 @@ export function ReportCard({ report, onDelete, onChange, children }: ReportCardP
     return () => clearTimeout(timer);
   }, [copyState]);
 
+  const copyButton = (
+    <div className="space-y-2.5">
+      <PillButton variant="secondary" onClick={copy}>
+        {copyState === "copied" ? "Copied" : "Copy report"}
+      </PillButton>
+      <p role="status" className="text-center text-neutral-600 empty:hidden">
+        {copyState === "copied" && "Now paste it into WhatsApp and send it to your provider."}
+        {copyState === "blocked" && "Copying is blocked. The report is selected, so copy it by hand."}
+      </p>
+    </div>
+  );
+
+  // Copying is only up front when sending the report is the thing to do next.
   return (
-    <div>
+    <div className="space-y-2.5">
+      {isForProvider(report) && copyButton}
+      {children}
       <details open={isOpen} onToggle={(event) => setIsOpen(event.currentTarget.open)} className="group">
         <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between font-semibold [&::-webkit-details-marker]:hidden">
           Report for your provider
@@ -142,19 +158,10 @@ export function ReportCard({ report, onDelete, onChange, children }: ReportCardP
             rows={text.split("\n").length + 4}
             className="field-sizing-content block w-full resize-none rounded-2xl bg-page p-4 leading-7"
           />
+          {!isForProvider(report) && copyButton}
+          <DeleteReport onDelete={onDelete} />
         </div>
       </details>
-      <div className="space-y-2.5">
-        <PillButton variant="secondary" onClick={copy}>
-          {copyState === "copied" ? "Copied" : "Copy report"}
-        </PillButton>
-        <p role="status" className="text-center text-neutral-600 empty:hidden">
-          {copyState === "copied" && "Now paste it into WhatsApp and send it to your provider."}
-          {copyState === "blocked" && "Copying is blocked. The report is selected, so copy it by hand."}
-        </p>
-        {children}
-      </div>
-      <DeleteReport onDelete={onDelete} />
     </div>
   );
 }
@@ -169,7 +176,7 @@ export function SavedReports({ hideId }: { hideId?: string }) {
   if (!reports.length) return null;
 
   return (
-    <section className="rounded-[28px] bg-white p-6">
+    <section className="border-t border-neutral-200 pt-8">
       <h2 className="text-xl font-semibold">Earlier tests on this phone</h2>
       <ul className="mt-2 divide-y divide-neutral-200">
         {reports.map((report) => (
