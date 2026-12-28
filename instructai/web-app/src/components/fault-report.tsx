@@ -22,6 +22,9 @@ const STARTED_OPTIONS: { value: StartedWhen; label: string }[] = [
   { value: "longer", label: "Longer ago" },
 ];
 
+// The longest name a wifi network can have.
+const MAX_WIFI_NAME = 32;
+
 const RESTARTED_OPTIONS: { value: Restarted; label: string }[] = [
   { value: "no-change", label: "Yes, no change" },
   { value: "not-yet", label: "Not yet" },
@@ -111,6 +114,24 @@ export function ReportCard({ report, onDelete, onChange, children }: ReportCardP
                 columns={1}
                 onSelect={(restarted) => onChange({ restarted })}
               />
+              {report.network === "home-wifi" && (
+                <label className="block font-semibold">
+                  What is your wifi called?
+                  <span className="mt-2 block font-normal text-neutral-600">
+                    You can skip this. The name is in your phone&apos;s wifi settings.
+                  </span>
+                  <input
+                    type="text"
+                    value={report.wifiName ?? ""}
+                    maxLength={MAX_WIFI_NAME}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    onChange={(event) => onChange({ wifiName: event.target.value })}
+                    className="mt-3 min-h-14 w-full scroll-mb-40 rounded-full border border-neutral-300 px-5 font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
+                  />
+                </label>
+              )}
             </>
           )}
           <textarea

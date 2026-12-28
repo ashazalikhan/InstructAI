@@ -22,7 +22,8 @@ import { getVerdict, isSlow, lightCanHelp, VERDICT_TEXT } from "@/src/utils/verd
 import type { CheckResults, Light, NearRouter, Network } from "@/src/utils/verdict";
 
 // "latest" shows the newest report, or the first screen when there isn't one yet.
-type Step = "latest" | "question" | "testing" | "calling";
+// "start" is the first screen, whether or not there are reports.
+type Step = "latest" | "start" | "question" | "testing" | "calling";
 
 // The free server sleeps when idle, so wake it while the person is still reading.
 function wakeCallServer() {
@@ -130,6 +131,10 @@ export default function HomePage() {
         onEnd={(notice) => {
           setCallNotice(notice);
           setStep("latest");
+        }}
+        onHangUp={() => {
+          setNetwork(null);
+          setStep("start");
         }}
       />
     );
@@ -239,7 +244,7 @@ export default function HomePage() {
     );
   }
 
-  if (!report || !verdictCode || !verdict) {
+  if (step === "start" || !report || !verdictCode || !verdict) {
     return (
       <SplitStage
         whiteHeight="min(46.5%, 100% - 330px)"
@@ -254,7 +259,12 @@ export default function HomePage() {
         }
         black={<StartBlack />}
       >
-        <AriaSheet hasResult={false} onCheck={goToQuestion} onTalk={talkToAria} />
+        <AriaSheet
+          hasResult={false}
+          onCheck={goToQuestion}
+          onTalk={talkToAria}
+          onSeeResult={report && (() => setStep("latest"))}
+        />
       </SplitStage>
     );
   }
