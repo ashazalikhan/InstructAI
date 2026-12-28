@@ -43,6 +43,7 @@ export type VerdictCode =
   | "slow"
   | "slow-move-closer"
   | "slow-line"
+  | "faster-here"
   | "weak-wifi"
   | "no-fault";
 
@@ -111,6 +112,8 @@ export function getVerdict({ network, checks, light, nearRouter, wasSlowAway }: 
 
   // Slow away from the router, then fast beside it: the line is fine, the wifi is weak.
   if (wasSlowAway && nearRouter === "yes") return "weak-wifi";
+  // Don't say all is well while the answer could still change that.
+  if (wasSlowAway && nearRouter === "unanswered") return "faster-here";
 
   return "no-fault";
 }
@@ -159,6 +162,10 @@ export const VERDICT_TEXT: Record<VerdictCode, VerdictText> = {
   "slow-line": {
     headline: "It's slow even next to your router, so weak wifi probably isn't the cause.",
     next: "Compare it with the speed you pay for. If it's much slower, send your provider the report.",
+  },
+  "faster-here": {
+    headline: "It's faster here than in your last test.",
+    next: "Answer one question and I can narrow it down.",
   },
   "weak-wifi": {
     headline: "It's fast next to your router but slow further away. Your wifi isn't reaching you well.",

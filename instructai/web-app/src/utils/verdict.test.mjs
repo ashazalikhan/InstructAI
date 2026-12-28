@@ -29,7 +29,7 @@ const rows = [
   ["slow, away from router", { checks: { ...good, speed: "2-10" }, nearRouter: "no" }, "slow-move-closer"],
   ["slow, next to router", { checks: { ...good, speed: "under-2" }, nearRouter: "yes" }, "slow-line"],
   ["fast by the router, after slow away from it", { wasSlowAway: true, nearRouter: "yes" }, "weak-wifi"],
-  ["fast after slow, place not answered", { wasSlowAway: true }, "no-fault"],
+  ["fast after slow, place not answered", { wasSlowAway: true }, "faster-here"],
   ["fast after slow, still away from router", { wasSlowAway: true, nearRouter: "no" }, "no-fault"],
   ["fast by the router, no slow test before", { nearRouter: "yes" }, "no-fault"],
   ["slow by the router too", { wasSlowAway: true, nearRouter: "yes", checks: { ...good, speed: "2-10" } }, "slow-line"],

@@ -83,6 +83,7 @@ const FINE: BigWord = { word: "fine.", size: "text-[min(45vw,190px)]" };
 const SLOW: BigWord = { word: "slow.", size: "text-[min(36vw,150px)]" };
 const OFFLINE: BigWord = { word: "offline.", size: "text-[min(27vw,113px)]" };
 const UNSURE: BigWord = { word: "unsure.", size: "text-[min(26vw,109px)]" };
+const FASTER: BigWord = { word: "faster.", size: "text-[min(29vw,121px)]" };
 const STUCK: BigWord = { word: "stuck.", size: "text-[min(32vw,134px)]" };
 
 // One word per result. A side is only named when the verdict itself names it.
@@ -93,6 +94,7 @@ const BIG_WORD: Record<VerdictCode, BigWord> = {
   slow: SLOW,
   "slow-move-closer": SLOW,
   "slow-line": SLOW,
+  "faster-here": FASTER,
   "check-lights": OFFLINE,
   "dns-problem": STUCK,
   unknown: UNSURE,
