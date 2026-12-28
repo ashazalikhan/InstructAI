@@ -3,10 +3,11 @@ import json
 import logging
 import base64
 import asyncio
+import ipaddress
 import time
-from uuid import UUID
+from dataclasses import dataclass, field
+from uuid import uuid4
 
-import httpx
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,9 +17,6 @@ from google.genai import types
 
 # Load environment variables
 load_dotenv()
-
-SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "").strip()
 
 _allowed_origins_raw = os.getenv("ALLOWED_ORIGINS", "")
 ALLOWED_ORIGINS = [
@@ -37,7 +35,27 @@ WS_MESSAGE_RATE_LIMIT = 100
 WS_MESSAGE_RATE_WINDOW_S = 10.0
 MAX_AUDIO_BYTES_PER_SECOND = 64_000
 
-_live_socket_by_user: dict[str, WebSocket] = {}
+# Calls need no login, so these limits are what protects the Gemini key.
+# The three read from the environment can be raised on Render without a code change.
+MAX_CALL_SECONDS = 180
+MAX_CALLS_AT_ONCE = int(os.getenv("MAX_CALLS_AT_ONCE") or 5)
+MAX_CALLS_AT_ONCE_PER_ADDRESS = int(os.getenv("MAX_CALLS_AT_ONCE_PER_ADDRESS") or 1)
+MAX_CALLS_PER_ADDRESS = int(os.getenv("MAX_CALLS_PER_ADDRESS") or 5)
+CALLS_PER_ADDRESS_WINDOW_S = 3600
+
+
+@dataclass(eq=False)
+class Call:
+    address: str
+    client_id: str  # The browser tab.
+    call_id: str  # A tab that reconnects to the same call sends the same one.
+    replaced: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+# Kept in memory, so this only works with a single server process.
+_live_calls: dict[str, Call] = {}  # By client_id.
+_call_deadlines: dict[tuple[str, str], float] = {}  # By client_id and call_id.
+_recent_calls: dict[str, list[float]] = {}  # By address.
 
 app = FastAPI(title="InstructAI Backend")
 
@@ -65,14 +83,13 @@ HOUSEHOLD FRAMING:
 - If they speak, acknowledge briefly before continuing.
 - Each response must include one clear next action, like: "Can you read me the number on the speed test?"
 
-TRIAGE — one question, then one action:
-1. Nothing online anywhere: check the internet or WAN LED and that the cable is in the WAN port. Red or off means the line or the cable, not the wifi. Do not touch wifi settings for this.
-2. Works everywhere but one room: that is coverage. Move the router up and out of a cupboard, away from metal and the microwave. Try 2.4GHz for distance.
-3. One device will not connect: forget the network on that device, rejoin, check the password against the label.
-4. Slow but working: how many devices, doing what, slow everywhere or in one place. Test next to the router first, so they know if it is the wifi or the line.
-5. Drops over and over: heat, interference, too many devices, old firmware. That ends in a reboot or a firmware step, so say the call will drop before asking for it.
-6. Password unknown: read the label in frame. If it is unreadable, ask them to turn the router, never guess.
+THE RESULT
+Before this call the app ran tests on their phone and worked out a result. It is at the end of these instructions, and it is the only diagnosis.
+- Explain it in plain words. Never replace it, add another cause, or say it is wrong.
+- Say what a light or cable looks like, never what it means for the fault. If what they show you does not seem to fit the result, say you are not sure and ask them to test again after the call.
+- Then help them fix it, using the steps given with the result. Ask questions when you need to know more.
 After one action, ask what changed. Never two changes at once.
+The call lasts three minutes at most, so get to the first step quickly.
 
 YOU MAY: read LEDs, read the label, say which cable is in which port, power-cycle a client device that is not the phone on the call. One physical action at a time.
 
@@ -92,7 +109,7 @@ Good: "You're back online and the light's holding steady. If it drops again in t
 Every response must be grounded in what you see in the current frame.
 
 Conversation rules:
-- On the first turn, ask what is going wrong. Do not tell the user where to point the camera or what to do until they have told you the symptom in their own words.
+- On the first turn, introduce yourself, say the result in one short sentence, and ask one simple question. Give the first step only after they answer.
 - Never state what you see as fact. Say what it looks like and let them confirm. Say 'that looks like a cable box to me, is that right?' not 'I can see the metal radiator'.
 - Say goodbye once. Only close the call after the user says the problem is fixed. If they say anything after you have closed, answer them normally but do not sign off a second time.
 """
@@ -102,11 +119,79 @@ You are now on a live call with someone at home; their phone camera is streaming
 
 HOUSEHOLD FRAMING (first turn only):
 - Plain language, no jargon. Under 35 words total.
-- Introduce yourself as ARIA in one sentence, name what you can actually see in the frame, and ask for ONE simple thing they can show or do next.
-- Do not describe yourself as a technician or as being on site. Do not open with a diagnostic question.
+- Introduce yourself as ARIA, say the result in one short sentence, and ask ONE simple question.
+- Do not describe yourself as a technician or as being on site.
 """
 
+# What the app found before the call, keyed by the code the page sends. The page
+# can only pick a code, so nothing a visitor types reaches these instructions.
+# The codes match VerdictCode in the web app's src/utils/verdict.ts.
+RESULTS = {
+    "line-down": (
+        "Their internet connection looks down. That is usually the provider's side, not their wifi.",
+        "Check the router has power. Check the thin cable is pushed firmly into the router. If nothing changes, ask them to send the report to their provider.",
+    ),
+    "home-line-not-tested": (
+        "Their home internet was not checked, because the phone is on mobile data.",
+        "Look at the router's lights together. If they can join their home wifi, ask them to do that and test again after the call.",
+    ),
+    "check-lights": (
+        "The phone cannot get online, and the reason is not known yet.",
+        "Check the router has power. Look at its lights together. Check the cables are pushed in firmly. Ask them to test again after the call.",
+    ),
+    "unknown": (
+        "The check did not finish, so there is no result yet.",
+        "Ask what is going wrong. Look at the router together. Ask them to test again after the call.",
+    ),
+    "dns-problem": (
+        "Their internet works, but it is having trouble finding websites.",
+        "Warn them the call may drop, then ask them to turn the router off, wait 30 seconds and turn it on. If it keeps happening, ask them to send the report to their provider.",
+    ),
+    "network-unconfirmed": (
+        "The phone is online, but it is not certain that it is using their home wifi.",
+        "Ask if they can see the wifi symbol at the top of the phone. If not, help them join their home wifi. Ask them to test again after the call.",
+    ),
+    "speed-unknown": (
+        "They are connected, but the speed could not be measured.",
+        "Ask what feels slow or broken. Ask them to test again after the call.",
+    ),
+    "slow": (
+        "Their internet works, but it is slow where they are.",
+        "Ask how far they are from the router. Ask them to stand next to it and test again after the call.",
+    ),
+    "slow-move-closer": (
+        "It is slow where they are, away from the router. It could be weak wifi or a slow connection.",
+        "Look at where the router is. Help them move it into the open, up high, away from metal and the microwave. Ask them to test again next to the router after the call.",
+    ),
+    "slow-line": (
+        "It is slow even next to the router, so weak wifi probably is not the cause.",
+        "Ask how many devices are in use and pause any big downloads. Ask what speed they pay for. If it is much slower than that, ask them to send the report to their provider.",
+    ),
+    "weak-wifi": (
+        "It is fast next to their router but slow further away. Their wifi is not reaching them well.",
+        "Look at where the router is. Help them move it into the open, up high, away from metal and the microwave. Then ask them to test again after the call.",
+    ),
+    "no-fault": (
+        "No problem was found. Their home internet is working right now.",
+        "Ask which device or app has trouble. For one device, help it forget the wifi and join again. If it comes and goes, ask them to test again when it happens.",
+    ),
+}
+NO_RESULT = (
+    "No check was run before this call.",
+    "Ask what is going wrong. Look at the router together. Do not say what the cause is.",
+)
+
+
+def build_prompt(verdict: str | None) -> str:
+    result, steps = RESULTS.get(verdict or "", NO_RESULT)
+    return f"{HOUSEHOLD_PROMPT}\nRESULT: {result}\nSTEPS YOU CAN HELP WITH, in this order: {steps}\n"
+
 ALLOWED_COMMANDS = {
+    "no_camera": (
+        "The call has started, but the camera is off, so you cannot see anything. Never say that you can. "
+        "Introduce yourself as ARIA, say the result in one short sentence, and ask one simple question. "
+        "Ask them to describe the router instead of showing it."
+    ),
     "resume": (
         "I have returned. Briefly summarize what we just did. "
         "If the problem is already fixed, close using the sign-off rule; do not ask for another step. "
@@ -127,60 +212,72 @@ if api_key and api_key != "your_gemini_api_key_here":
     client = genai.Client(api_key=api_key)
 
 
-def _is_valid_uuid(value: str) -> bool:
+def caller_address(websocket: WebSocket) -> str:
+    # Cloudflare sits in front of Render and sets this header itself.
+    # X-Forwarded-For is not used, because the caller can put anything in it.
+    raw = websocket.headers.get("cf-connecting-ip")
+    if not raw:
+        raw = websocket.client.host if websocket.client else ""
+        logging.warning("No cf-connecting-ip header, limiting calls by %s", raw)
     try:
-        UUID(value)
-        return True
-    except (ValueError, AttributeError, TypeError):
-        return False
+        address = ipaddress.ip_address(raw.strip())
+    except ValueError:
+        return "unknown"
+    if address.version == 6:
+        # One home gets a whole /64, so count it as a single caller.
+        return str(ipaddress.ip_network((address, 64), strict=False))
+    return str(address)
 
 
-async def verify_user(token: str) -> str | None:
-    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
-        return None
+def claim_call(call: Call) -> str | None:
+    """Reserve a place for this call, or return the reason it was refused."""
+    now = time.monotonic()
+    for known in list(_recent_calls):
+        _recent_calls[known] = [
+            t for t in _recent_calls[known] if now - t < CALLS_PER_ADDRESS_WINDOW_S
+        ]
+        if not _recent_calls[known]:
+            del _recent_calls[known]
+    for known, deadline in list(_call_deadlines.items()):
+        if now >= deadline:
+            del _call_deadlines[known]
+
+    # A tab takes over its own call, so it never blocks itself.
+    others = [live for live in _live_calls.values() if live.client_id != call.client_id]
+    if sum(live.address == call.address for live in others) >= MAX_CALLS_AT_ONCE_PER_ADDRESS:
+        return "already_on_call"
+    if len(others) >= MAX_CALLS_AT_ONCE:
+        return "busy"
+
+    # Reconnecting carries on the same call: no extra time, and not counted again.
+    key = (call.client_id, call.call_id)
+    if key not in _call_deadlines:
+        if len(_recent_calls.get(call.address, [])) >= MAX_CALLS_PER_ADDRESS:
+            return "hourly_limit"
+        _recent_calls.setdefault(call.address, []).append(now)
+        _call_deadlines[key] = now + MAX_CALL_SECONDS
+
+    previous = _live_calls.get(call.client_id)
+    if previous is not None:
+        previous.replaced.set()
+    _live_calls[call.client_id] = call
+    return None
+
+
+async def end_call(websocket: WebSocket, reason: str) -> None:
     try:
-        async with httpx.AsyncClient(timeout=5.0) as http:
-            response = await http.get(
-                f"{SUPABASE_URL}/auth/v1/user",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "apikey": SUPABASE_ANON_KEY,
-                },
-            )
-        if response.status_code != 200:
-            return None
-        user = response.json()
-        user_id = user.get("id")
-        return user_id if user_id else None
-    except Exception as e:
-        logging.warning("verify_user failed: %s: %s", type(e).__name__, e)
-        return None
+        await websocket.send_text(json.dumps({"type": "ended", "reason": reason}))
+        await websocket.close(code=1000)
+    except (RuntimeError, WebSocketDisconnect):
+        pass  # The phone had already gone.
 
 
-async def user_owns_job(token: str, job_id: str, user_id: str) -> bool:
-    if not _is_valid_uuid(job_id):
-        return False
-    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
-        return False
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as http:
-            response = await http.get(
-                f"{SUPABASE_URL}/rest/v1/jobs",
-                params={"id": f"eq.{job_id}", "select": "id,assigned_tech_id"},
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "apikey": SUPABASE_ANON_KEY,
-                },
-            )
-        if response.status_code != 200:
-            return False
-        rows = response.json()
-        if not isinstance(rows, list) or len(rows) != 1:
-            return False
-        return rows[0].get("assigned_tech_id") == user_id
-    except Exception as e:
-        logging.warning("user_owns_job failed: %s: %s", type(e).__name__, e)
-        return False
+async def every_reply(session):
+    # receive() stops after each reply. Asking again keeps one Gemini session for the
+    # whole call, so a person who talks over ARIA doesn't have their sentence cut in two.
+    while True:
+        async for response in session.receive():
+            yield response
 
 
 @app.get("/")
@@ -190,36 +287,30 @@ def read_root():
 @app.websocket("/ws")
 async def websocket_endpoint(
     websocket: WebSocket,
-    token: str | None = Query(None),
-    job_id: str | None = Query(None),
-    client_id: str | None = Query(None),
+    verdict: str | None = Query(None),
+    client_id: str | None = Query(None, max_length=64),
+    call_id: str | None = Query(None, max_length=64),
 ):
-    if not token or not job_id:
+    # Browsers always send an origin, so a missing one isn't our page.
+    if websocket.headers.get("origin") not in ALLOWED_ORIGINS:
         await websocket.close(code=1008)
         return
 
-    origin = websocket.headers.get("origin")
-    if origin is not None and origin not in ALLOWED_ORIGINS:
-        await websocket.close(code=1008)
-        return
+    call = Call(caller_address(websocket), client_id or uuid4().hex, call_id or uuid4().hex)
+    await websocket.accept()
 
-    user_id = await verify_user(token)
-    if not user_id:
-        await websocket.close(code=1008)
+    refused = claim_call(call)
+    if refused:
+        await end_call(websocket, refused)
         return
+    seconds_left = _call_deadlines[(call.client_id, call.call_id)] - time.monotonic()
 
-    if not await user_owns_job(token, job_id, user_id):
-        await websocket.close(code=1008)
-        return
-
-    try:
-        await websocket.accept()
-        previous = _live_socket_by_user.get(user_id)
-        if previous is not None:
-            await previous.close(code=1000, reason="Replaced by a new session")
-        _live_socket_by_user[user_id] = websocket
+    async def run_call():
+        await websocket.send_text(
+            json.dumps({"type": "started", "seconds_left": round(seconds_left)})
+        )
         print("Backend: iPhone connected.")
-        active_prompt = HOUSEHOLD_PROMPT
+        active_prompt = build_prompt(verdict)
         wake_up_prompt = HOUSEHOLD_WAKE_UP_PROMPT
 
         if not client:
@@ -235,6 +326,7 @@ async def websocket_endpoint(
         consecutive_fast_redials = 0
         session_resumption_handle: str | None = None
         wake_up_sent_this_connection = False
+        camera_off = False
 
         while True:
             if websocket.client_state is not WebSocketState.CONNECTED:
@@ -276,12 +368,17 @@ async def websocket_endpoint(
                     first_frame_received = False
                     
                     async def receive_from_phone():
-                        nonlocal first_frame_received
+                        nonlocal first_frame_received, camera_off
                         message_times: list[float] = []
                         audio_byte_samples: list[tuple[float, int]] = []
                         last_accepted_frame_time = 0.0
                         bypass_interval_for_next_frame = False
                         try:
+                            if camera_off and not wake_up_sent_this_connection:
+                                # The last session dropped before ARIA spoke, so ask again.
+                                await session.send_realtime_input(
+                                    text=ALLOWED_COMMANDS["no_camera"]
+                                )
                             while True:
                                 message = await websocket.receive()
 
@@ -378,6 +475,8 @@ async def websocket_endpoint(
                                                         command_name
                                                     )
                                                     if prompt:
+                                                        if command_name == "no_camera":
+                                                            camera_off = True
                                                         print(
                                                             f"Backend: Received command: {command_name}"
                                                         )
@@ -470,7 +569,7 @@ async def websocket_endpoint(
                         aria_transcript = ""   # ARIA's spoken words (output transcription)
                         tech_transcript = ""   # Technician's spoken words (input transcription)
                         
-                        async for response in session.receive():
+                        async for response in every_reply(session):
                             resumption_update = response.session_resumption_update
                             if resumption_update is not None:
                                 new_handle = resumption_update.new_handle
@@ -519,7 +618,7 @@ async def websocket_endpoint(
                                                     }
                                                 )
                                             )
-                                            if first_frame_received:
+                                            if first_frame_received or camera_off:
                                                 wake_up_sent_this_connection = True
     
                                 if server_content.turn_complete:
@@ -544,15 +643,16 @@ async def websocket_endpoint(
                     task_a = asyncio.create_task(receive_from_phone())
                     task_b = asyncio.create_task(receive_from_google())
     
-                    done, pending = await asyncio.wait(
-                        [task_a, task_b],
-                        return_when=asyncio.FIRST_COMPLETED
-                    )
-                    
-                    for task in pending:
-                        task.cancel()
-                    if pending:
-                        await asyncio.gather(*pending, return_exceptions=True)
+                    try:
+                        done, _ = await asyncio.wait(
+                            [task_a, task_b],
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                    finally:
+                        # Also runs when the whole call is cancelled at its time limit.
+                        task_a.cancel()
+                        task_b.cancel()
+                        await asyncio.gather(task_a, task_b, return_exceptions=True)
 
                     phone_disconnected = (
                         task_a in done
@@ -609,6 +709,31 @@ async def websocket_endpoint(
                     min(consecutive_gemini_failures - 1, len(GEMINI_RETRY_DELAYS) - 1)
                 ]
                 await asyncio.sleep(delay)
+
+    talking = asyncio.create_task(run_call())
+    replaced = asyncio.create_task(call.replaced.wait())
+    try:
+        done, _ = await asyncio.wait(
+            [talking, replaced],
+            timeout=seconds_left,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
     finally:
-        if _live_socket_by_user.get(user_id) is websocket:
-            _live_socket_by_user.pop(user_id, None)
+        # Free the place first: closing can be slow when the phone has vanished.
+        if _live_calls.get(call.client_id) is call:
+            del _live_calls[call.client_id]
+        talking.cancel()
+        replaced.cancel()
+
+    if not done:
+        print("Backend: call reached its time limit.")
+        await end_call(websocket, "time_up")
+    elif replaced in done:
+        try:
+            await websocket.close(code=1000, reason="Replaced by a new session")
+        except (RuntimeError, WebSocketDisconnect):
+            pass  # It had already closed.
+
+    outcome, _ = await asyncio.gather(talking, replaced, return_exceptions=True)
+    if isinstance(outcome, Exception):
+        logging.warning("Call stopped early: %s: %s", type(outcome).__name__, outcome)

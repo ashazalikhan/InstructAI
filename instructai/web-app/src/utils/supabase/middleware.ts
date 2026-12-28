@@ -3,6 +3,8 @@ import { NextResponse, type NextRequest } from 'next/server'
 
 type AppRole = 'admin' | 'technician'
 
+const LOGIN_PATH = '/tech'
+
 function isAppRole(role: unknown): role is AppRole {
   return role === 'admin' || role === 'technician'
 }
@@ -11,7 +13,7 @@ function redirectToLoginWithSessionCookies(
   request: NextRequest,
   supabaseResponse: NextResponse
 ) {
-  const redirectResponse = NextResponse.redirect(new URL('/', request.url))
+  const redirectResponse = NextResponse.redirect(new URL(LOGIN_PATH, request.url))
   supabaseResponse.cookies.getAll().forEach(({ name, value }) => {
     redirectResponse.cookies.set(name, value)
   })
@@ -52,11 +54,12 @@ export async function updateSession(request: NextRequest) {
 
   // Protect admin and tech routes
   const isAdminRoute = pathname.startsWith('/admin')
-  const isTechRoute = pathname.startsWith('/tech')
+  // The login page itself must stay open, or signed-out people would loop.
+  const isTechRoute = pathname.startsWith('/tech') && pathname !== LOGIN_PATH
 
   if (isAdminRoute || isTechRoute) {
     if (!user) {
-      return NextResponse.redirect(new URL('/', request.url))
+      return NextResponse.redirect(new URL(LOGIN_PATH, request.url))
     }
 
     const { data: profile, error: profileError } = await supabase
@@ -79,7 +82,7 @@ export async function updateSession(request: NextRequest) {
     if (isTechRoute && role !== 'technician') {
       return NextResponse.redirect(new URL('/admin/dashboard', request.url))
     }
-  } else if (pathname === '/' && user) {
+  } else if (pathname === LOGIN_PATH && user) {
     const { data: profile, error: profileError } = await supabase
       .from('profiles')
       .select('role')

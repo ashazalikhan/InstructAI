@@ -75,10 +75,12 @@ export default function RecentActivityClient({ activeWork, unassignedJobs, claim
           </div>
         ) : (
           filteredJobs.map(job => {
-            const isPending = job._type === 'pending' || job.status?.toLowerCase() === 'pending';
+            // Nobody has claimed it yet, so it can't be started or completed.
+            const isUnclaimed = job._type === 'pending';
+            const isPending = isUnclaimed || job.status?.toLowerCase() === 'pending';
             return (
               <div key={job.id} className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100 flex flex-col gap-4 relative group hover:border-indigo-200 transition-colors">
-                <Link href={`/tech/audit/${job.id}`} className="absolute inset-0 z-0 rounded-3xl"></Link>
+                {!isUnclaimed && <Link href={`/tech/audit/${job.id}`} className="absolute inset-0 z-0 rounded-3xl"></Link>}
                 
                 {/* Top Row: Icon & Address */}
                 <div className="flex items-start gap-3 z-10 pointer-events-none">
@@ -102,12 +104,15 @@ export default function RecentActivityClient({ activeWork, unassignedJobs, claim
                   
                   {isPending && (
                     <div className="flex items-center gap-2 relative z-20 w-full sm:w-auto">
-                      <form action={claimJob.bind(null, job.id)} className="flex-1 sm:flex-initial">
-                        <button type="submit" className="w-full text-xs font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-4 py-2.5 rounded-full shadow-sm active:scale-95 transition-transform">Claim</button>
-                      </form>
-                      <Link href={`/tech/audit/${job.id}`} className="flex-1 sm:flex-initial">
-                        <button className="w-full text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-4 py-2.5 rounded-full shadow-sm active:scale-95 transition-transform">Start Audit</button>
-                      </Link>
+                      {isUnclaimed ? (
+                        <form action={claimJob.bind(null, job.id)} className="flex-1 sm:flex-initial">
+                          <button type="submit" className="w-full text-xs font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-4 py-2.5 rounded-full shadow-sm active:scale-95 transition-transform">Claim</button>
+                        </form>
+                      ) : (
+                        <Link href={`/tech/audit/${job.id}`} className="flex-1 sm:flex-initial">
+                          <button className="w-full text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-4 py-2.5 rounded-full shadow-sm active:scale-95 transition-transform">Start Audit</button>
+                        </Link>
+                      )}
                     </div>
                   )}
                 </div>
