@@ -18,7 +18,7 @@ import { phoneReportsMobileData, runChecks } from "@/src/utils/checks";
 import type { CheckName } from "@/src/utils/checks";
 import { deleteReport, formatDateTime, newReport, saveReport } from "@/src/utils/report";
 import type { FaultReport } from "@/src/utils/report";
-import { getVerdict, isSlow, VERDICT_TEXT } from "@/src/utils/verdict";
+import { getVerdict, isSlow, lightCanHelp, VERDICT_TEXT } from "@/src/utils/verdict";
 import type { CheckResults, Light, NearRouter, Network } from "@/src/utils/verdict";
 
 // "latest" shows the newest report, or the first screen when there isn't one yet.
@@ -286,12 +286,15 @@ export default function HomePage() {
               onSelect={(nearRouter) => updateReport({ nearRouter })}
             />
           )}
-          <ChoiceButtons
-            question="Is any light on your router red?"
-            options={LIGHT_OPTIONS}
-            selected={report.light}
-            onSelect={(light) => updateReport({ light })}
-          />
+          {lightCanHelp(report) && (
+            <ChoiceButtons
+              question="Is any light on your router red?"
+              hint="A red light usually means the problem is with your provider."
+              options={LIGHT_OPTIONS}
+              selected={report.light}
+              onSelect={(light) => updateReport({ light })}
+            />
+          )}
           <ReportCard
             key={report.id}
             report={report}

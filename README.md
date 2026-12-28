@@ -53,7 +53,7 @@ flowchart LR
 | Speed | Downloads a 1MB file three times and takes the middle result |
 | Router | Only if the internet fails: tries three common home router addresses |
 
-It also asks about the router's lights and, when the speed is slow, whether you are next to the router. These are the main results:
+When there is no internet, it also asks if a light on the router is red. When the speed is slow, it asks if you are next to the router. These are the main results:
 
 | What it sees | What it says |
 |---|---|

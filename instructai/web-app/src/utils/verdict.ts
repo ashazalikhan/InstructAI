@@ -76,6 +76,12 @@ export function isSlow(speed: SpeedBand): boolean {
   return speed === "under-2" || speed === "2-10";
 }
 
+// A light only says something new when the tests couldn't reach the internet, so
+// nobody is asked about it otherwise.
+export function lightCanHelp({ network, checks }: Pick<VerdictInput, "network" | "checks">): boolean {
+  return network === "mobile-data" || checks?.internet === "failed";
+}
+
 export function getVerdict({ network, checks, light, nearRouter, wasSlowAway }: VerdictInput): VerdictCode {
   // On mobile data the tests would describe the wrong network, so only a red
   // light can say anything about the home line.

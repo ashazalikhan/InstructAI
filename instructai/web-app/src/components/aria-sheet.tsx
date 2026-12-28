@@ -25,8 +25,8 @@ type AriaSheetProps = {
   onTalk: () => void;
 };
 
-// ARIA waits at the bottom of the screen. Swipe up or tap the handle for more:
-// swiping is hard for some people, so a tap always works too.
+// ARIA waits at the bottom of the screen. Swipe up for more. Swiping is hard for
+// some people, so a tap in the same place always works too.
 export function AriaSheet({ hasResult, onCheck, onTalk }: AriaSheetProps) {
   const [isOpen, setIsOpen] = useState(false);
   const startY = useRef<number | null>(null);
@@ -61,7 +61,7 @@ export function AriaSheet({ hasResult, onCheck, onTalk }: AriaSheetProps) {
         <button
           type="button"
           aria-expanded={isOpen}
-          aria-label={isOpen ? "Close ARIA" : "Open ARIA"}
+          aria-label={isOpen ? "Close ARIA" : hasResult ? "Open ARIA" : undefined}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerEnd}
@@ -74,15 +74,26 @@ export function AriaSheet({ hasResult, onCheck, onTalk }: AriaSheetProps) {
           className="-mx-6 -mt-6 block w-[calc(100%+3rem)] touch-none select-none pb-4 pt-8.5 focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-black"
         >
           <span className="mx-auto block h-1.5 w-10 rounded-full bg-neutral-300" />
-        </button>
-        {!hasResult && (
-          <Fold isShown={!isOpen}>
-            <p className="pb-4">
+          {!hasResult && !isOpen && (
+            <span className="block px-6 pt-4 text-left">
               <span className="font-semibold">I&apos;m ARIA.</span>{" "}
               Answer a question or two and I&apos;ll help you find out what&apos;s wrong.
-            </p>
-          </Fold>
-        )}
+              <span className="mt-4 flex items-center justify-center gap-2 font-semibold">
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 16 16"
+                  className="size-5 animate-bounce fill-none stroke-current stroke-2 motion-reduce:animate-none"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M3 10.5l5-5 5 5" />
+                </svg>
+                Swipe up to start
+              </span>
+            </span>
+          )}
+        </button>
+        {/* On the first screen the button waits inside, behind the swipe. */}
         <Fold isShown={isOpen}>
           <p className="text-2xl font-semibold leading-snug tracking-tight">
             {hasResult ? "I've seen your result. Shall we fix it together?" : "Hello, I'm ARIA, your wifi helper."}
@@ -92,12 +103,13 @@ export function AriaSheet({ hasResult, onCheck, onTalk }: AriaSheetProps) {
               ? "Talk to me and show me your router. I'll guide you one step at a time."
               : "Check your wifi first. Then you can talk to me, show me your router, and I'll guide you."}
           </p>
+          {!hasResult && (
+            <div className="p-1">
+              <PillButton onClick={onCheck}>Check my wifi</PillButton>
+            </div>
+          )}
         </Fold>
-        {hasResult ? (
-          <PillButton onClick={onTalk}>Talk to ARIA</PillButton>
-        ) : (
-          <PillButton onClick={onCheck}>Check my wifi</PillButton>
-        )}
+        {hasResult && <PillButton onClick={onTalk}>Talk to ARIA</PillButton>}
       </section>
     </>
   );

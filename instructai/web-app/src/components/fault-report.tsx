@@ -128,7 +128,7 @@ export function ReportCard({ report, onDelete, onChange, children }: ReportCardP
           {copyState === "copied" ? "Copied" : "Copy report"}
         </PillButton>
         <p role="status" className="text-center text-neutral-600 empty:hidden">
-          {copyState === "copied" && "Paste it into WhatsApp and fill in the blanks."}
+          {copyState === "copied" && "Now paste it into WhatsApp and send it to your provider."}
           {copyState === "blocked" && "Copying is blocked. The report is selected, so copy it by hand."}
         </p>
         {children}

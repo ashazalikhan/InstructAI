@@ -4,6 +4,7 @@
 import {
   CHECK_LABEL,
   getVerdict,
+  lightCanHelp,
   NETWORK_LABEL,
   ROUTER_LABEL,
   SPEED_LABEL,
@@ -45,7 +46,6 @@ const FAULT_LINE: Record<VerdictCode, string> = {
 };
 
 const ASKS_PROVIDER_TO_ACT: VerdictCode[] = ["line-down", "slow-line", "dns-problem"];
-const BLANK = "________";
 
 // Two tests only say something together if they are from the same visit.
 const SAME_VISIT_MS = 60 * 60 * 1000;
@@ -81,7 +81,7 @@ export function formatDateTime(date: Date): string {
   return `${formatDate(date)}, ${time}`;
 }
 
-function startedText({ startedWhen, testedAt }: FaultReport): string {
+function startedText({ startedWhen, testedAt }: FaultReport): string | null {
   const day = new Date(testedAt);
   if (startedWhen === "today") return formatDate(day);
   if (startedWhen === "yesterday") {
@@ -90,27 +90,31 @@ function startedText({ startedWhen, testedAt }: FaultReport): string {
   }
   if (startedWhen === "2-3-days") return "2 to 3 days before this test";
   if (startedWhen === "longer") return "more than 3 days before this test";
-  return BLANK;
+  return null;
 }
 
-function restartedText({ restarted }: FaultReport): string {
-  if (restarted === "no-change") return "yes, no change";
-  if (restarted === "not-yet") return "not yet";
-  return BLANK;
-}
+const RESTARTED_LABEL: Record<Restarted, string> = {
+  "no-change": "yes, no change",
+  "not-yet": "not yet",
+};
 
+// Only says what is known, so there is nothing left to fill in before sending it.
 export function buildReportText(report: FaultReport): string {
-  const { checks, network, light, nearRouter } = report;
+  const { checks, network, light, nearRouter, restarted } = report;
   const code = getVerdict(report);
+  const started = startedText(report);
+
+  const answers: string[] = [];
+  if (started) answers.push(`Started: ${started}`);
+  if (restarted) answers.push(`Router restarted: ${RESTARTED_LABEL[restarted]}`);
+  if (lightCanHelp(report) && light !== "cant-tell") answers.push(`Router lights: ${LIGHT_LABEL[light]}`);
+  if (answers.length) answers.push("");
 
   const lines = [
     "*Broadband fault report*",
     FAULT_LINE[code],
     "",
-    `Started: ${startedText(report)}`,
-    `Router restarted: ${restartedText(report)}`,
-    `Router lights: ${LIGHT_LABEL[light]}`,
-    "",
+    ...answers,
     `Checked: ${formatDateTime(new Date(report.testedAt))}`,
     `Phone was on: ${NETWORK_LABEL[network]}`,
   ];
@@ -121,8 +125,8 @@ export function buildReportText(report: FaultReport): string {
       `Internet: ${CHECK_LABEL[checks.internet]}`,
       `DNS: ${offline ? "not tested, no internet" : CHECK_LABEL[checks.dns]}`,
       `Speed: ${offline ? "not tested, no internet" : SPEED_LABEL[checks.speed]}`,
-      `Router: ${ROUTER_LABEL[checks.router]}`,
     );
+    if (checks.router !== "not-needed") lines.push(`Router: ${ROUTER_LABEL[checks.router]}`);
   } else {
     lines.push("Connection tests: not run, they would describe the mobile network");
   }
@@ -130,9 +134,9 @@ export function buildReportText(report: FaultReport): string {
     lines.push(`Next to the router: ${nearRouter}`);
   }
 
-  lines.push("", `Customer ID: ${BLANK}`, `Complaint number: ${BLANK}`);
+  // The phone number finds the account, so nobody has to look up a customer ID.
   if (ASKS_PROVIDER_TO_ACT.includes(code)) {
-    lines.push("", "Please check this and share the complaint number.");
+    lines.push("", "Please find my account with this phone number, check this, and send me the complaint number.");
   }
   return lines.join("\n");
 }
