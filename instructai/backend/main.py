@@ -3,6 +3,7 @@ import sys
 import json
 import logging
 import base64
+import hmac
 import asyncio
 import ipaddress
 import time
@@ -38,6 +39,9 @@ MAX_TEXT_MESSAGE_CHARS = 10_000
 WS_MESSAGE_RATE_LIMIT = 100
 WS_MESSAGE_RATE_WINDOW_S = 10.0
 MAX_AUDIO_BYTES_PER_SECOND = 64_000
+
+# Our website uses this to pass on calls from phones that can't reach this server.
+RELAY_SECRET = (os.getenv("RELAY_SECRET") or "").strip()
 
 # Calls need no login, so these limits are what protects the Gemini key.
 # The three read from the environment can be raised on Render without a code change.
@@ -231,6 +235,10 @@ def caller_address(websocket: WebSocket) -> str:
     # Cloudflare sits in front of Render and sets this header itself.
     # X-Forwarded-For is not used, because the caller can put anything in it.
     raw = websocket.headers.get("cf-connecting-ip")
+    secret = websocket.headers.get("x-relay-secret", "")
+    if RELAY_SECRET and hmac.compare_digest(secret.encode(), RELAY_SECRET.encode()):
+        # Our website passed this call on, so the line above holds the website's address.
+        raw = websocket.headers.get("x-caller-address")
     if not raw:
         raw = websocket.client.host if websocket.client else ""
         logging.warning("No cf-connecting-ip header, limiting calls by %s", raw)

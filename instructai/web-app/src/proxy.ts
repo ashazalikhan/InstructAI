@@ -15,8 +15,9 @@ export const config = {
      * - / (the home page only: public, and must open even if Supabase is down)
      * - speed-test.bin (a login check would slow the measurement)
      * - audio-processor.js (calls need no login, so they must not wait on Supabase)
+     * - api/call (same reason)
      * Feel free to modify this pattern to include more paths.
      */
-    '/((?!$|_next/static|_next/image|favicon.ico|speed-test\\.bin$|audio-processor\\.js$|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!$|_next/static|_next/image|favicon.ico|speed-test\\.bin$|audio-processor\\.js$|api/call$|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 }
