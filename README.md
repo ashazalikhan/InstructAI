@@ -80,7 +80,7 @@ ARIA gets the result before the call starts. She introduces herself, says what w
 
 - Refuse the camera and the call carries on by voice.
 - Her instructions tell her to refuse risky steps, such as a factory reset or changing the wifi password or provider login.
-- Calls need no login, so the backend limits them: 3 minutes each, 5 at once, and 5 an hour from one internet connection.
+- Calls need no login, so the backend limits them: 3 minutes each, 5 at once, and 5 an hour from one internet connection, one at a time. Reconnecting after a drop carries on the same call.
 
 ## Privacy
 
@@ -112,7 +112,7 @@ InstructAI began as a tool for IT technicians. Those pages still exist at `/tech
 
 ## Run it on your computer
 
-You need Node.js 22.6 or newer. For calls with ARIA you also need Python 3.10 or newer and a [Gemini API key](https://aistudio.google.com/apikey).
+You need Node.js 22.6 or newer. For calls with ARIA you also need Python 3.11 or newer and a [Gemini API key](https://aistudio.google.com/apikey).
 
 **Web app**
 
@@ -167,6 +167,9 @@ Pushing to `main` deploys both parts.
 | Vercel | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | From your Supabase project |
 | Render | `GEMINI_API_KEY` | Your Gemini key |
 | Render | `ALLOWED_ORIGINS` | The web app's address, with no slash at the end. Separate several with commas. |
+| Render (optional) | `MAX_CALLS_AT_ONCE` | Calls at the same time, 5 if not set |
+| Render (optional) | `MAX_CALLS_AT_ONCE_PER_ADDRESS` | Calls at the same time from one internet connection, 1 if not set |
+| Render (optional) | `MAX_CALLS_PER_ADDRESS` | Calls an hour from one internet connection, 5 if not set |
 
 Render's start command is `uvicorn main:app --host 0.0.0.0 --port 10000`. Keep it to one server process, because the call limits are held in memory.
 

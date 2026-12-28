@@ -1,5 +1,5 @@
-fastapi
-uvicorn[standard]
-python-dotenv
-google-genai>=2.3.0
-pydantic
+fastapi==0.168.4
+uvicorn[standard]==0.58.0
+python-dotenv==1.2.4
+google-genai==3.12.0
+pydantic==2.14.4
