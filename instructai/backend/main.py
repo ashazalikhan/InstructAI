@@ -272,6 +272,14 @@ async def end_call(websocket: WebSocket, reason: str) -> None:
         pass  # The phone had already gone.
 
 
+async def every_reply(session):
+    # receive() stops after each reply. Asking again keeps one Gemini session for the
+    # whole call, so a person who talks over ARIA doesn't have their sentence cut in two.
+    while True:
+        async for response in session.receive():
+            yield response
+
+
 @app.get("/")
 def read_root():
     return {"status": "ok"}
@@ -561,7 +569,7 @@ async def websocket_endpoint(
                         aria_transcript = ""   # ARIA's spoken words (output transcription)
                         tech_transcript = ""   # Technician's spoken words (input transcription)
                         
-                        async for response in session.receive():
+                        async for response in every_reply(session):
                             resumption_update = response.session_resumption_update
                             if resumption_update is not None:
                                 new_handle = resumption_update.new_handle
