@@ -69,7 +69,9 @@ export default function LoginPage() {
         const { data, error: signUpError } = await supabase.auth.signUp({
           email,
           password,
-          phone
+          phone,
+          // The home page has no login, so a confirmation link must open this one.
+          options: { emailRedirectTo: `${window.location.origin}/tech` }
         })
         
         if (signUpError) {
