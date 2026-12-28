@@ -17,7 +17,7 @@ There is no app to install and no signup.
   </tr>
   <tr>
     <td align="center"><img src="docs/screenshots/result-provider.png" width="240" alt="Result screen saying the internet connection looks down, usually the provider's side"></td>
-    <td align="center"><img src="docs/screenshots/report.png" width="240" alt="Fault report with the test results and a copy button"></td>
+    <td align="center"><img src="docs/screenshots/report.png" width="240" alt="Fault report with the test results, ready to send"></td>
     <td align="center"><img src="docs/screenshots/before-call.png" width="240" alt="Privacy note shown before a call with ARIA starts"></td>
   </tr>
   <tr>

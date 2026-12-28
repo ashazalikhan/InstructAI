@@ -51,7 +51,8 @@ type SplitStageProps = {
   // While checking, the split keeps moving because nothing is decided yet.
   isDeciding?: boolean;
   white: ReactNode;
-  black: ReactNode;
+  // Left out when the white side fills the screen.
+  black?: ReactNode;
   children?: ReactNode;
 };
 
@@ -74,25 +75,31 @@ export function SplitStage({ whiteHeight, isDeciding, white, black, children }: 
   );
 }
 
-type Side = "wifi" | "provider" | "undecided" | "fine";
+type BigWord = { word: string; size: string };
 
-// A side only takes over when the verdict itself names it.
-const SIDE: Record<VerdictCode, Side> = {
-  "line-down": "provider",
-  "weak-wifi": "wifi",
-  "no-fault": "fine",
-  "home-line-not-tested": "undecided",
-  "check-lights": "undecided",
-  unknown: "undecided",
-  "dns-problem": "undecided",
-  "network-unconfirmed": "undecided",
-  "speed-unknown": "undecided",
-  slow: "undecided",
-  "slow-move-closer": "undecided",
-  "slow-line": "undecided",
+const PROVIDER: BigWord = { word: "provider", size: "text-[min(21.5vw,90px)]" };
+const WIFI: BigWord = { word: "wifi", size: "text-[min(50vw,210px)]" };
+const FINE: BigWord = { word: "fine.", size: "text-[min(45vw,190px)]" };
+const SLOW: BigWord = { word: "slow.", size: "text-[min(36vw,150px)]" };
+const OFFLINE: BigWord = { word: "offline.", size: "text-[min(27vw,113px)]" };
+const UNSURE: BigWord = { word: "unsure.", size: "text-[min(26vw,109px)]" };
+const STUCK: BigWord = { word: "stuck.", size: "text-[min(32vw,134px)]" };
+
+// One word per result. A side is only named when the verdict itself names it.
+const BIG_WORD: Record<VerdictCode, BigWord> = {
+  "line-down": PROVIDER,
+  "weak-wifi": WIFI,
+  "no-fault": FINE,
+  slow: SLOW,
+  "slow-move-closer": SLOW,
+  "slow-line": SLOW,
+  "check-lights": OFFLINE,
+  "dns-problem": STUCK,
+  unknown: UNSURE,
+  "home-line-not-tested": UNSURE,
+  "network-unconfirmed": UNSURE,
+  "speed-unknown": UNSURE,
 };
-
-const HEADLINE = "text-[30px] font-semibold leading-[1.08] tracking-[-0.035em] outline-none";
 
 type SplitResultProps = {
   code: VerdictCode;
@@ -101,74 +108,31 @@ type SplitResultProps = {
   children: ReactNode;
 };
 
-// The result: the side with the problem fills the top, and children sit in the panel below.
+// The result: one big word and what it means, with the next steps below.
 export function SplitResult({ code, text, headingRef, children }: SplitResultProps) {
-  const side = SIDE[code];
-  const words = (nextColor: string) => (
-    <div aria-live="polite">
-      <h1 ref={headingRef} tabIndex={-1} className={HEADLINE}>
-        {text.headline}
-      </h1>
-      <p className={`mt-3 ${nextColor}`}>{text.next}</p>
-    </div>
-  );
-  const brand = <p className="font-semibold">InstructAI</p>;
+  const { word, size } = BIG_WORD[code];
+  // Black is the provider's color, so only their fault turns the screen black.
+  const isProvider = code === "line-down";
 
   return (
     <>
-      {side === "provider" && (
-        <>
-          <div aria-hidden="true" className="flex h-21 animate-give-way items-end bg-white px-6 pb-7 motion-reduce:animate-none">
-            <span className={`${WORD} text-[34px] tracking-[-0.05em] text-neutral-500`}>wifi</span>
-          </div>
-          <div className="space-y-8 bg-black px-6 pb-14 pt-7 text-white">
-            <span aria-hidden="true" className={PROVIDER_BIG}>
-              provider
-            </span>
-            {words("text-neutral-300")}
-          </div>
-        </>
-      )}
-      {side === "wifi" && (
-        <>
-          <div className="space-y-10 bg-white px-6 pb-8 pt-5">
-            {brand}
-            <span aria-hidden="true" className={WIFI_HUGE}>
-              wifi
-            </span>
-            {words("text-neutral-600")}
-          </div>
-          <div aria-hidden="true" className="h-28 animate-give-way bg-black px-6 pt-7 motion-reduce:animate-none">
-            <span className={`${WORD} text-[34px] tracking-[-0.05em] text-neutral-400`}>provider</span>
-          </div>
-        </>
-      )}
-      {side === "undecided" && (
-        <>
-          <div className="space-y-8 bg-white px-6 pb-7 pt-5">
-            {brand}
-            <span aria-hidden="true" className={WIFI_BIG}>
-              wifi
-            </span>
-          </div>
-          <div aria-hidden="true" className="bg-black px-6 pb-16 pt-7 text-white">
-            <span className={PROVIDER_BIG}>provider</span>
-          </div>
-        </>
-      )}
-      {side === "fine" && (
-        <div className="space-y-12 bg-white px-6 pb-2 pt-5">
-          {brand}
-          <span aria-hidden="true" className={`${WORD} -ml-1 text-[min(45vw,190px)] tracking-[-0.055em]`}>
-            fine.
-          </span>
-          {words("text-neutral-600")}
+      <div className={`px-6 pt-5 ${isProvider ? "bg-black pb-9 text-white" : "bg-white"}`}>
+        <p className="font-semibold">InstructAI</p>
+        <span aria-hidden="true" className={`mt-12 -ml-1 ${WORD} ${size} tracking-[-0.055em]`}>
+          {word}
+        </span>
+        <div aria-live="polite" className="mt-12">
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="text-[30px] font-semibold leading-[1.08] tracking-[-0.035em] outline-none"
+          >
+            {text.headline}
+          </h1>
+          <p className={`mt-3 ${isProvider ? "text-neutral-300" : "text-neutral-600"}`}>{text.next}</p>
         </div>
-      )}
-      <section className={`relative space-y-6 bg-white px-6 pb-2 pt-6 ${side === "fine" ? "" : "-mt-7 rounded-t-[28px]"}`}>
-        {side === "undecided" && words("text-neutral-600")}
-        {children}
-      </section>
+      </div>
+      <section className="space-y-8 bg-white px-6 pb-4 pt-8">{children}</section>
     </>
   );
 }

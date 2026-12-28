@@ -47,7 +47,12 @@ const FAULT_LINE: Record<VerdictCode, string> = {
   "no-fault": "No fault found at the time of this test",
 };
 
-const ASKS_PROVIDER_TO_ACT: VerdictCode[] = ["line-down", "slow-line", "dns-problem"];
+const PROVIDER_CAN_FIX: VerdictCode[] = ["line-down", "slow-line", "dns-problem"];
+
+// Whether sending the report is the thing to do next.
+export function isForProvider(report: FaultReport): boolean {
+  return PROVIDER_CAN_FIX.includes(getVerdict(report));
+}
 
 // Two tests only say something together if they are from the same visit.
 const SAME_VISIT_MS = 60 * 60 * 1000;
@@ -139,7 +144,7 @@ export function buildReportText(report: FaultReport): string {
   }
 
   // The phone number finds the account, so nobody has to look up a customer ID.
-  if (ASKS_PROVIDER_TO_ACT.includes(code)) {
+  if (isForProvider(report)) {
     lines.push("", "Please find my account with this phone number, check this, and send me the complaint number.");
   }
   return lines.join("\n");
