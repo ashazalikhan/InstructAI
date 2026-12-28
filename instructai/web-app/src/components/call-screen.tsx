@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { PillButton } from '@/src/components/pill-button';
+import { connectCall } from '@/src/utils/call-connection';
 import type { VerdictCode } from '@/src/utils/verdict';
 
 // What to tell the person when the backend ends a call.
@@ -12,8 +13,6 @@ const ENDED_NOTICE: Record<string, string> = {
   hourly_limit: "That's all the calls for now. Please try again in an hour.",
 };
 const UNAVAILABLE_NOTICE = "ARIA can't talk right now. Please try again later.";
-// The server sleeps when nobody is using it and can take a minute to wake.
-const CONNECT_TIMEOUT_MS = 75000;
 // The backend ends the call at this point (MAX_CALL_SECONDS in main.py).
 const CALL_SECONDS = 180;
 // After the button is released, this much silence follows. ARIA only answers once
@@ -230,83 +229,85 @@ export function CallScreen({ verdict, isOffline, onEnd, onHangUp = onEnd, label,
       const { clientId, callId } = getCallIds();
       const wsQuery = new URLSearchParams({ client_id: clientId, call_id: callId });
       if (verdict) wsQuery.set('verdict', verdict);
-      const wsSeparator = wsBase.includes("?") ? "&" : "?";
-      const existingWs = wsRef.current;
-      if (
-        existingWs &&
-        (existingWs.readyState === WebSocket.CONNECTING ||
-          existingWs.readyState === WebSocket.OPEN)
-      ) {
-        existingWs.close();
+      wsRef.current?.close();
+
+      const showDisconnected = () => {
+        setStatus("Disconnected");
+        releaseMedia();
+        setConnectionError("I couldn't reach ARIA. If your wifi has no internet, turn off wifi on this phone to use mobile data. Then try again.");
+        setIsCameraStarted(false);
+      };
+
+      const ws = await connectCall(wsBase, wsQuery, (attempt) => {
+        wsRef.current = attempt;
+        return isMountedRef.current;
+      });
+      if (!isMountedRef.current) return;
+      if (!ws) {
+        showDisconnected();
+        return;
       }
-      const ws = new WebSocket(`${wsBase}${wsSeparator}${wsQuery.toString()}`);
-      wsRef.current = ws;
-      const connectTimer = setTimeout(() => ws.close(), CONNECT_TIMEOUT_MS);
 
-      ws.onopen = () => {
-        clearTimeout(connectTimer);
-        if (wsRef.current !== ws) return;
-        setStatus("AI Online");
-        startTimer(CALL_SECONDS);
+      setStatus("AI Online");
+      startTimer(CALL_SECONDS);
 
-        // Set up audio capture using AudioContext and AudioWorklet
-        const setupAudioWorklet = async () => {
-            const audioCtx = audioCtxRef.current;
-            if (!audioCtx) return;
+      // Set up audio capture using AudioContext and AudioWorklet
+      const setupAudioWorklet = async () => {
+          const audioCtx = audioCtxRef.current;
+          if (!audioCtx) return;
 
-            const source = audioCtx.createMediaStreamSource(stream);
-            sourceRef.current = source;
+          const source = audioCtx.createMediaStreamSource(stream);
+          sourceRef.current = source;
 
-            await audioCtx.audioWorklet.addModule('/audio-processor.js');
-            const workletNode = new AudioWorkletNode(audioCtx, 'audio-processor');
-            workletNodeRef.current = workletNode;
+          await audioCtx.audioWorklet.addModule('/audio-processor.js');
+          const workletNode = new AudioWorkletNode(audioCtx, 'audio-processor');
+          workletNodeRef.current = workletNode;
 
-            const silentSink = audioCtx.createGain();
-            silentSink.gain.value = 0;
+          const silentSink = audioCtx.createGain();
+          silentSink.gain.value = 0;
 
-            source.connect(workletNode);
-            workletNode.connect(silentSink);
-            silentSink.connect(audioCtx.destination);
+          source.connect(workletNode);
+          workletNode.connect(silentSink);
+          silentSink.connect(audioCtx.destination);
 
-            workletNode.port.onmessage = (event) => {
-              if (isPausedRef.current) return;
-              // Push-to-talk: only stream mic audio while the person holds the button
-              if (isHoldingRef.current) lastHeldAtRef.current = performance.now();
-              else if (performance.now() - lastHeldAtRef.current > SILENCE_AFTER_TALKING_MS) return;
-              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                const micData = event.data as Float32Array;
-                const inputData = isHoldingRef.current ? micData : new Float32Array(micData.length);
-                const pcmData = new Int16Array(inputData.length);
-                for (let i = 0; i < inputData.length; i++) {
-                  const s = Math.max(-1, Math.min(1, inputData[i]));
-                  pcmData[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-                }
-                const buffer = new Uint8Array(pcmData.buffer);
-                let binary = '';
-                for (let i = 0; i < buffer.byteLength; i++) {
-                  binary += String.fromCharCode(buffer[i]);
-                }
-                const base64Audio = window.btoa(binary);
-
-                wsRef.current.send(JSON.stringify({
-                  type: "audio",
-                  data: base64Audio,
-                  sample_rate: micSampleRateRef.current,
-                }));
+          workletNode.port.onmessage = (event) => {
+            if (isPausedRef.current) return;
+            // Push-to-talk: only stream mic audio while the person holds the button
+            if (isHoldingRef.current) lastHeldAtRef.current = performance.now();
+            else if (performance.now() - lastHeldAtRef.current > SILENCE_AFTER_TALKING_MS) return;
+            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+              const micData = event.data as Float32Array;
+              const inputData = isHoldingRef.current ? micData : new Float32Array(micData.length);
+              const pcmData = new Int16Array(inputData.length);
+              for (let i = 0; i < inputData.length; i++) {
+                const s = Math.max(-1, Math.min(1, inputData[i]));
+                pcmData[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
               }
-            };
-        };
-        setupAudioWorklet().catch(e => console.error("Error setting up audio worklet:", e));
+              const buffer = new Uint8Array(pcmData.buffer);
+              let binary = '';
+              for (let i = 0; i < buffer.byteLength; i++) {
+                binary += String.fromCharCode(buffer[i]);
+              }
+              const base64Audio = window.btoa(binary);
 
-        if (!withCamera) {
-          ws.send(JSON.stringify({ type: "command", name: "no_camera" }));
-          return;
-        }
+              wsRef.current.send(JSON.stringify({
+                type: "audio",
+                data: base64Audio,
+                sample_rate: micSampleRateRef.current,
+              }));
+            }
+          };
+      };
+      setupAudioWorklet().catch(e => console.error("Error setting up audio worklet:", e));
+
+      if (withCamera) {
         // Start sending video frames (skip tick if another capture is in flight)
         intervalIdRef.current = setInterval(() => {
           void captureAndSendFrame().catch(() => {});
         }, 2000);
-      };
+      } else {
+        ws.send(JSON.stringify({ type: "command", name: "no_camera" }));
+      }
 
       ws.onmessage = (event) => {
         if (wsRef.current !== ws) return;
@@ -357,12 +358,8 @@ export function CallScreen({ verdict, isOffline, onEnd, onHangUp = onEnd, label,
         setStatus("Error");
       };
       ws.onclose = () => {
-        clearTimeout(connectTimer);
         if (wsRef.current !== ws || hasEndedRef.current || !isMountedRef.current) return;
-        setStatus("Disconnected");
-        releaseMedia();
-        setConnectionError("I couldn't reach ARIA. If your wifi has no internet, turn off wifi on this phone to use mobile data. Then try again.");
-        setIsCameraStarted(false);
+        showDisconnected();
       };
 
     } catch (err) {

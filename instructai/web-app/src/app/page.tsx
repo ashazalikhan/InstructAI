@@ -27,9 +27,7 @@ type Step = "latest" | "start" | "question" | "testing" | "calling";
 
 // The free server sleeps when idle, so wake it while the person is still reading.
 function wakeCallServer() {
-  const url = process.env.NEXT_PUBLIC_BACKEND_WS_URL;
-  if (!url) return;
-  fetch(new URL("/", url.replace(/^ws/, "http")), { mode: "no-cors", cache: "no-store" }).catch(() => {});
+  fetch("/api/call", { method: "POST" }).catch(() => {});
 }
 
 type Progress = Partial<Record<CheckName, "running" | "done">>;

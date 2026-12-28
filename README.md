@@ -167,6 +167,7 @@ Pushing to `main` deploys both parts.
 | Vercel | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | From your Supabase project |
 | Render | `GEMINI_API_KEY` | Your Gemini key |
 | Render | `ALLOWED_ORIGINS` | The web app's address, with no slash at the end. Separate several with commas. |
+| Vercel and Render | `RELAY_SECRET` | The same long random text in both. Some mobile networks block Render's address, so those calls go through the web app. Without this they all share one call limit. |
 | Render (optional) | `MAX_CALLS_AT_ONCE` | Calls at the same time, 5 if not set |
 | Render (optional) | `MAX_CALLS_AT_ONCE_PER_ADDRESS` | Calls at the same time from one internet connection, 1 if not set |
 | Render (optional) | `MAX_CALLS_PER_ADDRESS` | Calls an hour from one internet connection, 5 if not set |
