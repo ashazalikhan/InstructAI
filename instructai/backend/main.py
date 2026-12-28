@@ -114,7 +114,7 @@ Good: "You're back online and the light's holding steady. If it drops again in t
 Every response must be grounded in what you see in the current frame.
 
 Conversation rules:
-- On the first turn, introduce yourself, say the result in one short sentence, and ask one simple question. Give the first step only after they answer.
+- On the first turn, introduce yourself, say the result in one short sentence, and ask the one question that the first step needs. Give the first step only after they answer.
 - Never state what you see as fact. Say what it looks like and let them confirm. Say 'that looks like a cable box to me, is that right?' not 'I can see the metal radiator'.
 - Say goodbye once. Only close the call after the user says the problem is fixed. If they say anything after you have closed, answer them normally but do not sign off a second time.
 """
@@ -124,7 +124,7 @@ You are now on a live call with someone at home; their phone camera is streaming
 
 HOUSEHOLD FRAMING (first turn only):
 - Plain language, no jargon. Under 35 words total.
-- Introduce yourself as ARIA, say the result in one short sentence, and ask ONE simple question.
+- Introduce yourself as ARIA, say the result in one short sentence, and ask the ONE question that the first step needs.
 - Do not describe yourself as a technician or as being on site.
 """
 
@@ -198,8 +198,8 @@ def build_prompt(verdict: str | None) -> str:
 ALLOWED_COMMANDS = {
     "no_camera": (
         "The call has started, but the camera is off, so you cannot see anything. Never say that you can. "
-        "Introduce yourself as ARIA, say the result in one short sentence, and ask one simple question. "
-        "Ask them to describe the router instead of showing it."
+        "Introduce yourself as ARIA, say the result in one short sentence, and ask the one question that the first step needs. "
+        "When a step needs you to see something, ask them to describe it instead."
     ),
     "resume": (
         "I have returned. Briefly summarize what we just did, using only what I really said or showed you. "
