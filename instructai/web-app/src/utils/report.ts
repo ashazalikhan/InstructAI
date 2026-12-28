@@ -20,6 +20,8 @@ export type FaultReport = VerdictInput & {
   testedAt: string;
   startedWhen: StartedWhen | null;
   restarted: Restarted | null;
+  // Typed by the person: a web page can't read it from the phone.
+  wifiName?: string;
 };
 
 const LIGHT_LABEL: Record<Light, string> = {
@@ -69,6 +71,7 @@ export function newReport(
       now - Date.parse(previous.testedAt) < SAME_VISIT_MS,
     startedWhen: null,
     restarted: null,
+    wifiName: previous?.wifiName,
   };
 }
 
@@ -103,6 +106,7 @@ export function buildReportText(report: FaultReport): string {
   const { checks, network, light, nearRouter, restarted } = report;
   const code = getVerdict(report);
   const started = startedText(report);
+  const wifiName = network === "home-wifi" ? report.wifiName?.trim() : undefined;
 
   const answers: string[] = [];
   if (started) answers.push(`Started: ${started}`);
@@ -116,7 +120,7 @@ export function buildReportText(report: FaultReport): string {
     "",
     ...answers,
     `Checked: ${formatDateTime(new Date(report.testedAt))}`,
-    `Phone was on: ${NETWORK_LABEL[network]}`,
+    `Phone was on: ${NETWORK_LABEL[network]}${wifiName ? ` "${wifiName}"` : ""}`,
   ];
 
   if (checks) {
@@ -176,6 +180,7 @@ function looksLikeReport(value: unknown): value is FaultReport {
     isKey(NETWORK_LABEL, report.network) &&
     isKey(LIGHT_LABEL, report.light) &&
     ["yes", "no", "unanswered"].includes(report.nearRouter ?? "") &&
+    ["string", "undefined"].includes(typeof report.wifiName) &&
     (report.checks === null ? report.network === "mobile-data" : looksLikeChecks(report.checks))
   );
 }

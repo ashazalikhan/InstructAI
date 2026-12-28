@@ -65,11 +65,13 @@ type CallScreenProps = {
   isOffline?: boolean;
   // Called when the call is over, with a message if it wasn't the person's choice.
   onEnd: (notice?: string) => void;
+  // Called instead of onEnd when the person hangs up with the End button.
+  onHangUp?: () => void;
   label?: string;
   onComplete?: () => Promise<void>;
 };
 
-export function CallScreen({ verdict, isOffline, onEnd, label, onComplete }: CallScreenProps) {
+export function CallScreen({ verdict, isOffline, onEnd, onHangUp = onEnd, label, onComplete }: CallScreenProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -548,7 +550,7 @@ export function CallScreen({ verdict, isOffline, onEnd, label, onComplete }: Cal
 
   const handleEnd = () => {
     finishCall();
-    onEnd();
+    onHangUp();
   };
 
   const handleComplete = async () => {
