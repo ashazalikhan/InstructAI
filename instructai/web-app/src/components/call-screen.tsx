@@ -19,19 +19,57 @@ const CALL_SECONDS = 180;
 // Longer replies get smaller type, so the camera stays in view.
 const LONG_REPLY_CHARS = 90;
 
+// Kept for this browser tab, so that after a drop or a reload the backend sees the
+// same call: same time limit, and not counted twice.
+type CallIds = { clientId: string; callId: string };
+const CALL_IDS_KEY = 'instructai.call.v1';
+let callIds: CallIds | null = null;
+
+function newId(): string {
+  return Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
+
+function keepCallIds(ids: CallIds): CallIds {
+  callIds = ids;
+  try {
+    sessionStorage.setItem(CALL_IDS_KEY, JSON.stringify(ids));
+  } catch {
+    // Storage is blocked. Reconnecting still works until the page is closed.
+  }
+  return ids;
+}
+
+function getCallIds(): CallIds {
+  if (callIds) return callIds;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(CALL_IDS_KEY) ?? 'null');
+    if (typeof saved?.clientId === 'string' && typeof saved?.callId === 'string') return keepCallIds(saved);
+  } catch {
+    // Blocked or damaged storage: start fresh.
+  }
+  return keepCallIds({ clientId: newId(), callId: newId() });
+}
+
+// The next call is a new one, not a reconnection to this one.
+function finishCall() {
+  keepCallIds({ ...getCallIds(), callId: newId() });
+}
+
 function formatTimeLeft(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} left`;
 }
 
 type CallScreenProps = {
   verdict?: VerdictCode;
+  // The tests found no internet, so the call can't go over this wifi.
+  isOffline?: boolean;
   // Called when the call is over, with a message if it wasn't the person's choice.
   onEnd: (notice?: string) => void;
   label?: string;
   onComplete?: () => Promise<void>;
 };
 
-export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProps) {
+export function CallScreen({ verdict, isOffline, onEnd, label, onComplete }: CallScreenProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -47,6 +85,7 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
   // What ARIA last said
   const [currentAriaMessage, setCurrentAriaMessage] = useState<string>("");
   const [secondsLeft, setSecondsLeft] = useState(CALL_SECONDS);
+  const [endsAt, setEndsAt] = useState(0);
 
   // Push-to-talk: mic audio is only streamed while the person holds the button
   const [isHolding, setIsHolding] = useState(false);
@@ -67,12 +106,16 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
 
   useEffect(() => {
     if (!isOnline) return;
-    const endsAt = Date.now() + CALL_SECONDS * 1000;
     const timer = setInterval(() => {
       setSecondsLeft(Math.max(0, Math.round((endsAt - Date.now()) / 1000)));
     }, 1000);
     return () => clearInterval(timer);
-  }, [isOnline]);
+  }, [isOnline, endsAt]);
+
+  const startTimer = (seconds: number) => {
+    setSecondsLeft(seconds);
+    setEndsAt(Date.now() + seconds * 1000);
+  };
 
   const OUTPUT_SAMPLE_RATE = 24000;
   const nextPlaybackTimeRef = useRef(0);
@@ -89,8 +132,6 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
   const startInFlightRef = useRef(false);
   const isMountedRef = useRef(true);
   const hasEndedRef = useRef(false);
-  // Lets the backend recognise this page when it reconnects.
-  const [clientId] = useState(() => Math.random().toString(36).slice(2) + Date.now().toString(36));
 
   const releaseMedia = useCallback(() => {
     if (intervalIdRef.current) clearInterval(intervalIdRef.current);
@@ -110,6 +151,10 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
     startInFlightRef.current = true;
     setIsStarting(true);
     setConnectionError(null);
+    // Nothing from before a dropped connection should show on the new one.
+    setCurrentAriaMessage('');
+    setIsPaused(false);
+    setIsHolding(false);
     releaseMedia();
     try {
       let audioResumePromise: Promise<void> | undefined;
@@ -171,11 +216,13 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
 
       if (audioResumePromise) {
         await audioResumePromise;
+        if (!isMountedRef.current) return;
       }
 
       setIsCameraStarted(true);
 
-      const wsQuery = new URLSearchParams({ client_id: clientId });
+      const { clientId, callId } = getCallIds();
+      const wsQuery = new URLSearchParams({ client_id: clientId, call_id: callId });
       if (verdict) wsQuery.set('verdict', verdict);
       const wsSeparator = wsBase.includes("?") ? "&" : "?";
       const existingWs = wsRef.current;
@@ -194,6 +241,7 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
         clearTimeout(connectTimer);
         if (wsRef.current !== ws) return;
         setStatus("AI Online");
+        startTimer(CALL_SECONDS);
 
         // Set up audio capture using AudioContext and AudioWorklet
         const setupAudioWorklet = async () => {
@@ -259,7 +307,14 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
           // The call can end while paused, so check this first.
           if (message.type === "ended" || message.type === "error") {
             hasEndedRef.current = true;
+            // Refused as busy, say, isn't the end: the same call can still be picked up.
+            if (message.type === "error" || message.reason === "time_up") finishCall();
             onEnd(ENDED_NOTICE[message.reason] ?? UNAVAILABLE_NOTICE);
+            return;
+          }
+          // A reconnected call only has the time that was left.
+          if (message.type === "started" && typeof message.seconds_left === "number") {
+            startTimer(message.seconds_left);
             return;
           }
           if (isPausedRef.current) return;
@@ -298,7 +353,7 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
         if (wsRef.current !== ws || hasEndedRef.current || !isMountedRef.current) return;
         setStatus("Disconnected");
         releaseMedia();
-        setConnectionError("I couldn't reach ARIA. Check that your phone is online, then try again.");
+        setConnectionError("I couldn't reach ARIA. If your wifi has no internet, turn off wifi on this phone to use mobile data. Then try again.");
         setIsCameraStarted(false);
       };
 
@@ -491,6 +546,11 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
     setIsHolding(false);
   };
 
+  const handleEnd = () => {
+    finishCall();
+    onEnd();
+  };
+
   const handleComplete = async () => {
     setIsCompleting(true);
     await onComplete?.();
@@ -503,6 +563,11 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
         <div className="mx-auto w-full max-w-[420px] rounded-[28px] bg-white p-6">
           <h1 className="text-[28px] font-semibold leading-tight tracking-tight">Talk to ARIA</h1>
           <p className="mt-3">Show her your router, and she&apos;ll guide you one step at a time.</p>
+          {isOffline && !connectionError && (
+            <p className="mt-3 font-medium">
+              This phone had no internet in the last test. Turn off wifi on this phone to use mobile data, then start the call.
+            </p>
+          )}
           <ul className="mt-5 divide-y divide-gray-200 border-y border-gray-200 text-gray-700">
             <li className="py-3">Your camera and voice go to Google&apos;s AI during the call.</li>
             <li className="py-3">Cover any password on the router first.</li>
@@ -537,9 +602,11 @@ export function CallScreen({ verdict, onEnd, label, onComplete }: CallScreenProp
         )}
 
         <div className="absolute inset-x-4 top-4 flex items-center justify-between gap-3">
-          <p className="rounded-full bg-white px-4 py-2 font-semibold tabular-nums">{formatTimeLeft(secondsLeft)}</p>
+          <p className={`rounded-full bg-white px-4 py-2 font-semibold tabular-nums ${isOnline ? '' : 'invisible'}`}>
+            {formatTimeLeft(secondsLeft)}
+          </p>
           <div className="w-24">
-            <PillButton variant="secondary" onClick={() => onEnd()}>End</PillButton>
+            <PillButton variant="secondary" onClick={handleEnd}>End</PillButton>
           </div>
         </div>
         {(frameNotice || label) && (

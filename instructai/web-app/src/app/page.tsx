@@ -93,6 +93,7 @@ export default function HomePage() {
 
   const start = async (chosen: Network) => {
     chooseNetwork(chosen);
+    setCallNotice(undefined);
     let confirmed = chosen;
     let checks: CheckResults | null = null;
     // On mobile data the tests would describe the wrong network.
@@ -125,6 +126,7 @@ export default function HomePage() {
     return (
       <CallScreen
         verdict={verdictCode}
+        isOffline={report?.checks?.internet === "failed"}
         onEnd={(notice) => {
           setCallNotice(notice);
           setStep("latest");
