@@ -16,6 +16,9 @@ const UNAVAILABLE_NOTICE = "ARIA can't talk right now. Please try again later.";
 const CONNECT_TIMEOUT_MS = 75000;
 // The backend ends the call at this point (MAX_CALL_SECONDS in main.py).
 const CALL_SECONDS = 180;
+// After the button is released, this much silence follows. ARIA only answers once
+// she hears a pause, so without it she keeps waiting for the rest of the sentence.
+const SILENCE_AFTER_TALKING_MS = 2000;
 // Longer replies get smaller type, so the camera stays in view.
 const LONG_REPLY_CHARS = 90;
 
@@ -92,6 +95,7 @@ export function CallScreen({ verdict, isOffline, onEnd, onHangUp = onEnd, label,
   // Push-to-talk: mic audio is only streamed while the person holds the button
   const [isHolding, setIsHolding] = useState(false);
   const isHoldingRef = useRef(isHolding);
+  const lastHeldAtRef = useRef(-Infinity);
 
   const [frameNotice, setFrameNotice] = useState<string | null>(null);
   const frameNoticeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -267,9 +271,11 @@ export function CallScreen({ verdict, isOffline, onEnd, onHangUp = onEnd, label,
             workletNode.port.onmessage = (event) => {
               if (isPausedRef.current) return;
               // Push-to-talk: only stream mic audio while the person holds the button
-              if (!isHoldingRef.current) return;
+              if (isHoldingRef.current) lastHeldAtRef.current = performance.now();
+              else if (performance.now() - lastHeldAtRef.current > SILENCE_AFTER_TALKING_MS) return;
               if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                const inputData = event.data as Float32Array;
+                const micData = event.data as Float32Array;
+                const inputData = isHoldingRef.current ? micData : new Float32Array(micData.length);
                 const pcmData = new Int16Array(inputData.length);
                 for (let i = 0; i < inputData.length; i++) {
                   const s = Math.max(-1, Math.min(1, inputData[i]));
